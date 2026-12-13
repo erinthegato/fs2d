@@ -1,0 +1,169 @@
+/* plat_vita.c - runs the game on a PS Vita using vita2d */
+#include <psp2/ctrl.h>
+#include <psp2/kernel/processmgr.h>
+#include <psp2/touch.h>
+#include <psp2/io/stat.h>
+#include <psp2/power.h>
+#include <psp2/apputil.h>
+#include <vita2d.h>
+#include <string.h>
+#include <math.h>
+#include "platform.h"
+#include "game.h"
+
+/* triangles are collected into one big batch and drawn together, which is much faster */
+#define MAX_VERTS 60000
+static vita2d_color_vertex *verts;
+static int nverts;
+static vita2d_pgf *font;
+
+static void flush(void)
+{
+    if (nverts == 0) return;
+    vita2d_draw_array(SCE_GXM_PRIMITIVE_TRIANGLES, verts, nverts);
+    nverts = 0;
+    /* vertex memory must stay alive until the GPU is done with it, so take fresh memory */
+    verts = (vita2d_color_vertex *)vita2d_pool_memalign(MAX_VERTS * sizeof(vita2d_color_vertex), sizeof(vita2d_color_vertex));
+}
+
+static inline void put(float x, float y, u32 c)
+{
+    vita2d_color_vertex *v = &verts[nverts++];
+    v->x = x; v->y = y; v->z = 0.5f; v->color = c;
+}
+
+void gfx_tri(float x0, float y0, float x1, float y1, float x2, float y2, u32 c)
+{
+    if (COL_A(c) == 0) return;
+    if (!verts) return;
+    if (nverts + 3 > MAX_VERTS) flush();
+    if (!verts) return;
+    put(x0, y0, c); put(x1, y1, c); put(x2, y2, c);
+}
+
+void gfx_tri3(float x0, float y0, u32 c0, float x1, float y1, u32 c1, float x2, float y2, u32 c2)
+{
+    if (!verts) return;
+    if (nverts + 3 > MAX_VERTS) flush();
+    if (!verts) return;
+    put(x0, y0, c0); put(x1, y1, c1); put(x2, y2, c2);
+}
+
+void gfx_text(float x, float y, float size, u32 color, const char *s)
+{
+    if (!s || !*s || size < 2) return;
+    flush();
+    float sc = size / 20.0f;
+    vita2d_pgf_draw_text(font, (int)x, (int)(y + size * 0.85f), color, sc, s);
+}
+
+float gfx_text_width(float size, const char *s)
+{
+    if (!s || !*s) return 0;
+    return (float)vita2d_pgf_text_width(font, size / 20.0f, s);
+}
+
+void gfx_begin(u32 clear_color)
+{
+    vita2d_start_drawing();
+    vita2d_set_clear_color(clear_color);
+    vita2d_clear_screen();
+    verts = (vita2d_color_vertex *)vita2d_pool_memalign(MAX_VERTS * sizeof(vita2d_color_vertex), sizeof(vita2d_color_vertex));
+    nverts = 0;
+}
+
+void gfx_end(void)
+{
+    flush();
+    vita2d_end_drawing();
+    vita2d_swap_buffers();
+}
+
+const char *plat_data_dir(void) { return "ux0:data/FS2D/"; }
+void plat_make_data_dir(void) { sceIoMkdir("ux0:data/FS2D", 0777); }
+
+static float stick(unsigned char v)
+{
+    float f = ((float)v - 127.5f) / 127.5f;
+    if (fabsf(f) < 0.15f) return 0;
+    f = (f > 0 ? f - 0.15f : f + 0.15f) / 0.85f;
+    if (f > 1) f = 1;
+    if (f < -1) f = -1;
+    return f;
+}
+
+int main(void)
+{
+    /* run the CPU and GPU at full speed */
+    scePowerSetArmClockFrequency(444);
+    scePowerSetBusClockFrequency(222);
+    scePowerSetGpuClockFrequency(222);
+    scePowerSetGpuXbarClockFrequency(166);
+
+    SceAppUtilInitParam ip; SceAppUtilBootParam bp;
+    memset(&ip, 0, sizeof ip); memset(&bp, 0, sizeof bp);
+    sceAppUtilInit(&ip, &bp);
+
+    vita2d_init_advanced(16 * 1024 * 1024);
+    vita2d_set_vblank_wait(1);
+    font = vita2d_load_default_pgf();
+
+    sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG_WIDE);
+    sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
+
+    game_init();
+
+    unsigned prev = 0;
+    int was_touch = 0;
+    SceUInt64 last = sceKernelGetProcessTimeWide();
+
+    for (;;) {
+        SceCtrlData pad;
+        memset(&pad, 0, sizeof pad);
+        sceCtrlPeekBufferPositive(0, &pad, 1);
+        Input in;
+        memset(&in, 0, sizeof in);
+        unsigned b = 0;
+        if (pad.buttons & SCE_CTRL_UP) b |= BTN_UP;
+        if (pad.buttons & SCE_CTRL_DOWN) b |= BTN_DOWN;
+        if (pad.buttons & SCE_CTRL_LEFT) b |= BTN_LEFT;
+        if (pad.buttons & SCE_CTRL_RIGHT) b |= BTN_RIGHT;
+        if (pad.buttons & SCE_CTRL_CROSS) b |= BTN_CROSS;
+        if (pad.buttons & SCE_CTRL_CIRCLE) b |= BTN_CIRCLE;
+        if (pad.buttons & SCE_CTRL_SQUARE) b |= BTN_SQUARE;
+        if (pad.buttons & SCE_CTRL_TRIANGLE) b |= BTN_TRIANGLE;
+        if (pad.buttons & SCE_CTRL_LTRIGGER) b |= BTN_L;
+        if (pad.buttons & SCE_CTRL_RTRIGGER) b |= BTN_R;
+        if (pad.buttons & SCE_CTRL_START) b |= BTN_START;
+        if (pad.buttons & SCE_CTRL_SELECT) b |= BTN_SELECT;
+        in.held = b;
+        in.pressed = b & ~prev;
+        prev = b;
+        in.lx = stick(pad.lx); in.ly = stick(pad.ly);
+        in.rx = stick(pad.rx); in.ry = stick(pad.ry);
+
+        SceTouchData touch;
+        memset(&touch, 0, sizeof touch);
+        sceTouchPeek(SCE_TOUCH_PORT_FRONT, &touch, 1);
+        if (touch.reportNum > 0) {
+            in.touching = 1;
+            /* the front panel reports 1920x1088 */
+            in.tx = touch.report[0].x * (SCREEN_W / 1920.0f);
+            in.ty = touch.report[0].y * (SCREEN_H / 1088.0f);
+            in.tapped = !was_touch;
+        }
+        was_touch = in.touching;
+
+        SceUInt64 now = sceKernelGetProcessTimeWide();
+        float dt = (float)(now - last) / 1000000.0f;
+        last = now;
+        if (dt > 0.1f) dt = 0.1f;
+        if (dt <= 0) dt = 1.0f / 60.0f;
+
+        game_frame(&in, dt);
+    }
+
+    vita2d_fini();
+    sceKernelExitProcess(0);
+    return 0;
+}

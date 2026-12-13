@@ -1,0 +1,69 @@
+cmake_minimum_required(VERSION 3.16)
+
+# Use the VitaSDK compiler instead of your computer's normal one.
+if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
+  if(DEFINED ENV{VITASDK})
+    set(CMAKE_TOOLCHAIN_FILE "$ENV{VITASDK}/share/vita.toolchain.cmake" CACHE PATH "toolchain file")
+  else()
+    message(FATAL_ERROR "Please install VitaSDK and set the VITASDK environment variable (see README.md).")
+  endif()
+endif()
+
+project(FS2D C)
+include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
+
+set(VITA_APP_NAME "FS2D Open Skies")
+set(VITA_TITLEID  "FSTD00001")
+# the app version (like 00.03) comes from the build; plain builds are 00.01
+set(FS2D_APP_VER "00.01" CACHE STRING "Vita app version, NN.NN")
+set(FS2D_GAME_VER "dev" CACHE STRING "version shown on the title screen")
+set(VITA_VERSION  "${FS2D_APP_VER}")
+
+set(CMAKE_C_STANDARD 99)
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O2 -ffast-math -Wall -Wno-format-truncation -DGAME_VERSION=\\\"${FS2D_GAME_VER}\\\"")
+
+add_executable(${PROJECT_NAME}
+  src/plat_vita.c
+  src/gfx.c
+  src/world.c
+  src/planes.c
+  src/env.c
+  src/sim.c
+  src/game.c
+  src/render.c
+  src/ui.c
+)
+
+target_include_directories(${PROJECT_NAME} PRIVATE src)
+
+target_link_libraries(${PROJECT_NAME}
+  vita2d
+  SceDisplay_stub
+  SceGxm_stub
+  SceSysmodule_stub
+  SceCtrl_stub
+  SceTouch_stub
+  ScePgf_stub
+  ScePvf_stub
+  SceCommonDialog_stub
+  SceAppMgr_stub
+  SceAppUtil_stub
+  ScePower_stub
+  SceLibKernel_stub
+  freetype
+  png
+  jpeg
+  z
+  m
+  c
+)
+
+vita_create_self(eboot.bin ${PROJECT_NAME} UNSAFE)
+vita_create_vpk(fs2d.vpk ${VITA_TITLEID} eboot.bin
+  VERSION ${VITA_VERSION}
+  NAME ${VITA_APP_NAME}
+  FILE sce_sys/icon0.png sce_sys/icon0.png
+  FILE sce_sys/livearea/contents/bg.png sce_sys/livearea/contents/bg.png
+  FILE sce_sys/livearea/contents/startup.png sce_sys/livearea/contents/startup.png
+  FILE sce_sys/livearea/contents/template.xml sce_sys/livearea/contents/template.xml
+)
