@@ -17,19 +17,33 @@
 __attribute__((used)) static const unsigned char fs2d_pad[FS2D_PAD] = {1};
 #endif
 
-/* triangles are collected into one big batch and drawn together, which is much faster */
-#define MAX_VERTS 60000
+/* triangles are collected into one big batch and drawn together, which is much faster.
+ * One block of vertex memory is taken per frame. Each flush draws only the part added since
+ * the last flush, because the GPU reads the memory later and it must not be reused this frame. */
+#define MAX_VERTS 200000
 static vita2d_color_vertex *verts;
-static int nverts;
+static int nverts, vstart;
 static vita2d_pgf *font;
+
+static void new_block(void)
+{
+    verts = (vita2d_color_vertex *)vita2d_pool_memalign(MAX_VERTS * sizeof(vita2d_color_vertex), sizeof(vita2d_color_vertex));
+    nverts = vstart = 0;
+}
 
 static void flush(void)
 {
-    if (nverts == 0) return;
-    vita2d_draw_array(SCE_GXM_PRIMITIVE_TRIANGLES, verts, nverts);
-    nverts = 0;
-    /* vertex memory must stay alive until the GPU is done with it, so take fresh memory */
-    verts = (vita2d_color_vertex *)vita2d_pool_memalign(MAX_VERTS * sizeof(vita2d_color_vertex), sizeof(vita2d_color_vertex));
+    if (!verts || nverts <= vstart) return;
+    vita2d_draw_array(SCE_GXM_PRIMITIVE_TRIANGLES, verts + vstart, nverts - vstart);
+    vstart = nverts;
+}
+
+static inline int room3(void)
+{
+    if (verts && nverts + 3 <= MAX_VERTS) return 1;
+    flush();
+    new_block();
+    return verts != NULL;
 }
 
 static inline void put(float x, float y, u32 c)
@@ -41,17 +55,13 @@ static inline void put(float x, float y, u32 c)
 void gfx_tri(float x0, float y0, float x1, float y1, float x2, float y2, u32 c)
 {
     if (COL_A(c) == 0) return;
-    if (!verts) return;
-    if (nverts + 3 > MAX_VERTS) flush();
-    if (!verts) return;
+    if (!room3()) return;
     put(x0, y0, c); put(x1, y1, c); put(x2, y2, c);
 }
 
 void gfx_tri3(float x0, float y0, u32 c0, float x1, float y1, u32 c1, float x2, float y2, u32 c2)
 {
-    if (!verts) return;
-    if (nverts + 3 > MAX_VERTS) flush();
-    if (!verts) return;
+    if (!room3()) return;
     put(x0, y0, c0); put(x1, y1, c1); put(x2, y2, c2);
 }
 
@@ -74,8 +84,7 @@ void gfx_begin(u32 clear_color)
     vita2d_start_drawing();
     vita2d_set_clear_color(clear_color);
     vita2d_clear_screen();
-    verts = (vita2d_color_vertex *)vita2d_pool_memalign(MAX_VERTS * sizeof(vita2d_color_vertex), sizeof(vita2d_color_vertex));
-    nverts = 0;
+    new_block();
 }
 
 void gfx_end(void)
