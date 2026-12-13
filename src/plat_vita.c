@@ -11,6 +11,12 @@
 #include "platform.h"
 #include "game.h"
 
+/* vita-elf-create needs a little free room after the program code. If the code happens to end
+ * just before the data starts, the build adds some padding here and tries again (see build.yml). */
+#if defined(FS2D_PAD) && FS2D_PAD > 0
+__attribute__((used)) static const unsigned char fs2d_pad[FS2D_PAD] = {1};
+#endif
+
 /* triangles are collected into one big batch and drawn together, which is much faster */
 #define MAX_VERTS 60000
 static vita2d_color_vertex *verts;

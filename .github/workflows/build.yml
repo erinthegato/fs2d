@@ -44,8 +44,14 @@ jobs:
         run: |
           ver=${{ needs.version.outputs.tag }}
           [ "${{ github.ref }}" = "refs/heads/main" ] || ver="$ver-preview"
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DFS2D_APP_VER=${{ needs.version.outputs.app }} -DFS2D_GAME_VER=$ver
-          cmake --build build -j4
+          # vita-elf-create sometimes fails when the code ends right where the data starts;
+          # a little padding moves the boundary, so try a few sizes
+          for pad in 0 3000 9000 20000; do
+            rm -rf build
+            cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DFS2D_APP_VER=${{ needs.version.outputs.app }} -DFS2D_GAME_VER=$ver -DFS2D_PAD=$pad
+            if cmake --build build -j4; then break; fi
+            echo "build failed with padding $pad, trying more"
+          done
           ls -la build/*.vpk
       - uses: actions/upload-artifact@v6
         with:

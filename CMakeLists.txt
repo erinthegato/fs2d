@@ -17,10 +17,11 @@ set(VITA_TITLEID  "FSTD00001")
 # the app version (like 00.03) comes from the build; plain builds are 00.01
 set(FS2D_APP_VER "00.01" CACHE STRING "Vita app version, NN.NN")
 set(FS2D_GAME_VER "dev" CACHE STRING "version shown on the title screen")
+set(FS2D_PAD "0" CACHE STRING "bytes of padding after the code (works around a vita-elf-create layout error)")
 set(VITA_VERSION  "${FS2D_APP_VER}")
 
 set(CMAKE_C_STANDARD 99)
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O2 -ffast-math -Wall -Wno-format-truncation -DGAME_VERSION=\\\"${FS2D_GAME_VER}\\\"")
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O2 -ffast-math -Wall -Wno-format-truncation -DGAME_VERSION=\\\"${FS2D_GAME_VER}\\\" -DFS2D_PAD=${FS2D_PAD}")
 
 add_executable(${PROJECT_NAME}
   src/plat_vita.c
