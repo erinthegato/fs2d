@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "platform.h"
+#include "r3d.h"
 
 static unsigned char fb[SCREEN_H][SCREEN_W][3];
 long soft_tri_count;
@@ -91,6 +92,26 @@ void gfx_begin(u32 clear)
 }
 
 void gfx_end(void) {}
+
+/* the 3D picture, stretched to the whole screen like on the Vita */
+void gfx_image(const uint16_t *pix, int w, int h)
+{
+    if (!soft_draw) return;
+    for (int y = 0; y < SCREEN_H; y++)
+        for (int x = 0; x < SCREEN_W; x++) {
+            uint16_t p = pix[(y * h / SCREEN_H) * w + x * w / SCREEN_W];
+            fb[y][x][0] = (unsigned char)PX16_R(p);
+            fb[y][x][1] = (unsigned char)PX16_G(p);
+            fb[y][x][2] = (unsigned char)PX16_B(p);
+        }
+}
+
+void plat_parallel(int count, void (*fn)(int index, void *user), void *user)
+{
+    for (int i = 0; i < count; i++) fn(i, user);
+}
+int plat_cores(void) { return 1; }
+int plat_want_picture(void) { return soft_draw; }
 
 const char *plat_data_dir(void) { return "/tmp/fs2d_test/"; }
 void plat_make_data_dir(void) { if (system("mkdir -p /tmp/fs2d_test")) {} }

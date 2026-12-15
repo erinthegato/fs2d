@@ -13,6 +13,7 @@
 #include "platform.h"
 #include "game.h"
 #include "audio.h"
+#include "r3d.h"
 
 /* vita-elf-create needs a little free room after the program code. If the code happens to end
  * just before the data starts, the build adds some padding here and tries again (see build.yml). */
@@ -82,20 +83,115 @@ float gfx_text_width(float size, const char *s)
     return (float)vita2d_pgf_text_width(font, size / 20.0f, s);
 }
 
+static int drawing;
+
 void gfx_begin(u32 clear_color)
 {
+    if (drawing) return;
     vita2d_start_drawing();
     vita2d_set_clear_color(clear_color);
     vita2d_clear_screen();
     new_block();
+    drawing = 1;
+}
+
+/* the 3D picture goes into one of two textures (the GPU may still be reading the other one) */
+static vita2d_texture *img_tex[2];
+static int img_w, img_h, img_cur;
+
+void gfx_image(const uint16_t *pix, int w, int h)
+{
+    gfx_begin(RGB(0, 0, 0));
+    if (!img_tex[0] || img_w != w || img_h != h) {
+        for (int i = 0; i < 2; i++) {
+            if (img_tex[i]) { vita2d_wait_rendering_done(); vita2d_free_texture(img_tex[i]); }
+            img_tex[i] = vita2d_create_empty_texture_format(w, h, SCE_GXM_TEXTURE_FORMAT_U1U5U5U5_ABGR);
+            if (img_tex[i]) vita2d_texture_set_filters(img_tex[i], SCE_GXM_TEXTURE_FILTER_POINT, SCE_GXM_TEXTURE_FILTER_POINT);
+        }
+        img_w = w; img_h = h;
+    }
+    img_cur ^= 1;
+    vita2d_texture *t = img_tex[img_cur];
+    if (!t) return;
+    uint16_t *dst = (uint16_t *)vita2d_texture_get_datap(t);
+    unsigned stride = vita2d_texture_get_stride(t) / 2;
+    for (int y = 0; y < h; y++) {
+        const uint16_t *src = pix + y * w;
+        uint16_t *d = dst + y * stride;
+        for (int x = 0; x < w; x++) d[x] = src[x] | 0x8000u;   /* always solid */
+    }
+    flush();
+    vita2d_draw_texture_scale(t, 0, 0, (float)SCREEN_W / w, (float)SCREEN_H / h);
 }
 
 void gfx_end(void)
 {
+    if (!drawing) gfx_begin(RGB(0, 0, 0));
     flush();
     vita2d_end_drawing();
     vita2d_swap_buffers();
+    drawing = 0;
 }
+
+/* ---- drawing the 3D picture on three of the four CPU cores at once ---- */
+#define NUM_WORKERS 2
+static SceUID par_start, par_done;
+static int par_workers;
+static void (*par_fn)(int, void *);
+static void *par_user;
+static int par_count, par_next;
+
+static void par_run(void)
+{
+    for (;;) {
+        int i = __atomic_fetch_add(&par_next, 1, __ATOMIC_ACQ_REL);
+        if (i >= par_count) break;
+        par_fn(i, par_user);
+    }
+}
+
+static int par_thread(SceSize args, void *argp)
+{
+    (void)args; (void)argp;
+    for (;;) {
+        sceKernelWaitSema(par_start, 1, NULL);
+        par_run();
+        sceKernelSignalSema(par_done, 1);
+    }
+    return 0;
+}
+
+static void par_init(void)
+{
+    par_start = sceKernelCreateSema("fs2d_par_go", 0, 0, NUM_WORKERS, NULL);
+    par_done = sceKernelCreateSema("fs2d_par_done", 0, 0, NUM_WORKERS, NULL);
+    if (par_start < 0 || par_done < 0) return;
+    static const int masks[NUM_WORKERS] = {SCE_KERNEL_CPU_MASK_USER_1, SCE_KERNEL_CPU_MASK_USER_2};
+    for (int i = 0; i < NUM_WORKERS; i++) {
+        SceUID th = sceKernelCreateThread("fs2d_draw", par_thread, 0x10000100, 0x10000, 0, masks[i], NULL);
+        if (th < 0) break;
+        if (sceKernelStartThread(th, 0, NULL) < 0) break;
+        par_workers++;
+    }
+}
+
+void plat_parallel(int count, void (*fn)(int index, void *user), void *user)
+{
+    if (par_workers == 0 || count <= 1) {
+        for (int i = 0; i < count; i++) fn(i, user);
+        return;
+    }
+    par_fn = fn;
+    par_user = user;
+    par_count = count;
+    __atomic_store_n(&par_next, 0, __ATOMIC_RELEASE);
+    sceKernelSignalSema(par_start, par_workers);
+    par_run();
+    for (int i = 0; i < par_workers; i++) sceKernelWaitSema(par_done, 1, NULL);
+}
+
+int plat_cores(void) { return 1 + par_workers; }
+int plat_want_picture(void) { return 1; }
 
 const char *plat_data_dir(void) { return "ux0:data/FS2D/"; }
 void plat_make_data_dir(void) { sceIoMkdir("ux0:data/FS2D", 0777); }
@@ -161,6 +257,8 @@ int main(void)
     sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG_WIDE);
     sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
 
+    par_init();
+    r3d_opt.threads = plat_cores();
     game_init();
     audio_start();
 

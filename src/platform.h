@@ -52,6 +52,8 @@ void gfx_image(const uint16_t *pix, int w, int h);
 /* run fn(0) .. fn(count-1), spread over the CPU cores, and wait for all of them */
 void plat_parallel(int count, void (*fn)(int index, void *user), void *user);
 int plat_cores(void);
+/* 0 = skip drawing this frame (the automatic test runs faster that way); the Vita always draws */
+int plat_want_picture(void);
 
 /* files go here (ends with a slash) */
 const char *plat_data_dir(void);

@@ -1,6 +1,7 @@
 # builds the game for a normal computer, to run the automatic test
-SRC = ../src/gfx.c ../src/world.c ../src/planes.c ../src/env.c ../src/sim.c ../src/game.c ../src/render.c ../src/ui.c ../src/audio.c plat_soft.c test_main.c
-fs2d_test: $(SRC) ../src/*.h font5x7.h
+SRC = ../src/gfx.c ../src/world.c ../src/planes.c ../src/env.c ../src/sim.c ../src/game.c ../src/view.c ../src/ui.c ../src/audio.c \
+      ../src/r3d.c ../src/tex.c ../src/mesh.c ../src/scene.c ../src/model.c ../src/cockpit.c plat_soft.c test_main.c
+fs2d_test: $(SRC) ../src/*.h
 	$(CC) -std=c99 -O2 -g -Wall -Wextra -Wno-format-truncation -I../src -DASSET_DIR='"$(abspath ..)/"' -o $@ $(SRC) -lm
 clean:
 	rm -f fs2d_test

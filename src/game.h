@@ -1,4 +1,4 @@
-/* game.h - the whole game state, shared by game.c (rules), render.c (world drawing) and ui.c (menus, HUD) */
+/* game.h - the whole game state, shared by game.c (rules), view.c (3D cameras and drawing) and ui.c (menus, HUD) */
 #ifndef GAME_H
 #define GAME_H
 
@@ -6,28 +6,33 @@
 #include "world.h"
 #include "env.h"
 #include "sim.h"
+#include "r3d.h"
 
 #ifndef GAME_VERSION
 #define GAME_VERSION "dev"
 #endif
 #define SAVE_MAGIC 0x46533244u   /* "FS2D" */
-#define SAVE_VERSION 1
+#define SAVE_VERSION 2           /* 1 was the side-on game: its money, points and planes carry over */
 
 typedef struct {
-    int terrain_detail;   /* 0 low, 1 medium, 2 high */
+    int view_dist;        /* 0 near, 1 medium, 2 far */
+    int trees;            /* 0 off, 1 some, 2 many */
     int clouds;           /* 0 off, 1 few, 2 many */
     int rain_fx;          /* 0 off, 1 light, 2 heavy */
     int stars;            /* 0/1 */
-    int city_lights;      /* 0/1 */
-    int scenery;          /* 0/1: trees and far mountains */
+    int lights;           /* 0/1: runway and town lights at night */
+    int wobble;           /* 0/1: PS1 wobbly textures */
+    int jitter;           /* 0/1: PS1 corners that snap to pixels */
+    int dither;           /* 0/1 */
     int show_fps;         /* 0/1 */
     int day_len;          /* 0 = 12 min, 1 = 24 min, 2 = 48 min, 3 = 96 min per game day */
     int weather;          /* WX_* */
     int units;            /* 0 knots/feet, 1 km/h/metres */
     int invert_pitch;     /* 0/1 */
-    int hud;              /* 0 full, 1 minimal */
+    int hud;              /* 0 full, 1 minimal, 2 off */
     int sound_vol;        /* 0..10 */
     int music_vol;        /* 0..10 */
+    int look_spring;      /* 0/1: the view in the cockpit goes back to the front when you let go */
 } Settings;
 
 enum { JOB_PAX, JOB_CARGO, JOB_MAIL };
@@ -36,7 +41,7 @@ typedef struct {
     int active;
     int kind;
     int64_t from_cell, to_cell;
-    double to_x;
+    double to_x, to_z;
     char to_name[28], to_code[5], from_code[5];
     int pax;
     float cargo_kg;
@@ -51,9 +56,12 @@ enum {
     M_MAP, M_SETTINGS, M_HELP, M_CRASH, M_CONFIRM_NEW
 };
 
+/* cameras (SELECT changes them while flying) */
+enum { CAM_COCKPIT, CAM_CHASE, CAM_WING, CAM_TOWER, CAM_FLYBY, CAM_ORBIT, CAM_CINEMA, CAM_COUNT };
+
 #define MAX_TOASTS 4
 #define BOARD_SIZE 6
-#define MAX_RAIN 260
+#define MAX_RAIN 200
 
 typedef struct {
     /* ---- saved ---- */
@@ -69,13 +77,24 @@ typedef struct {
     Settings set;
     int mode, back_mode;
     int tc_idx;           /* time compression level */
-    float stick;
-    /* walking */
-    double walk_x;        /* on the ground: world x */
-    float cabin_x;        /* in the cabin: x along the plane */
-    int walk_face;
+    Controls ctl;         /* what the pilot asks for this frame */
+    /* cameras */
+    int cam;              /* CAM_* picked */
+    int cam_shown;        /* the one in use (differs in cinematic mode) */
+    float cam_t;          /* time on this shot (cinematic mode) */
+    float look_yaw, look_pitch;     /* looking around (cockpit, walking, cabin) */
+    float orbit_yaw, orbit_pitch, orbit_dist;
+    double spot_x, spot_y, spot_z;  /* where the tower or fly-by camera stands */
+    int spot_ok;
+    float chase_hdg;
+    R3DCam view;          /* the camera this frame */
+    /* walking on the ground: feet position and which way you face */
+    double walk_x, walk_y, walk_z;
+    float walk_yaw;
     float walk_phase;
     float walk_vy, walk_jump;
+    /* in the cabin: plane's own space */
+    float cab_x, cab_z, cab_yaw;
     /* menus */
     int cursor, cursor2;
     int title_cursor;
@@ -83,13 +102,9 @@ typedef struct {
     int board_n;
     int64_t board_cell;
     int board_day;
-    double map_center;
+    double map_cx, map_cz;
     int map_zoom;
     int fuel_choice;
-    /* camera */
-    double camx, camy;
-    float scale, zoom_user;
-    float look_dir;
     /* effects */
     float rain_x[MAX_RAIN], rain_y[MAX_RAIN];
     float time_real;
@@ -105,6 +120,7 @@ typedef struct {
     char walk_prompt[48];
     float ap_warn_t;
     float tc_msg_t;
+    float cam_msg_t;
 } Game;
 
 extern Game G;
@@ -112,10 +128,17 @@ extern Game G;
 /* game.c */
 void game_init(void);
 void game_frame(const Input *in, float dt);
+void game_enter_title(void);
 void toast(u32 col, const char *fmt, ...);
 int game_at_airport(Airport *ap);            /* parked and stopped at an airport */
 int game_can_walk(void);
+void game_start_walk(void);
+void game_back_to_cockpit(void);
 float game_tc(void);
+void game_tc_next(void);
+void game_cam_next(int dir);
+const char *game_cam_name(int cam);
+void game_action(int act, int delta);        /* a cockpit control used (ACT_* from cockpit.h) */
 void game_refuel(float to_frac);
 int game_switch_plane(int type);
 void game_accept_job(int i);
@@ -130,19 +153,24 @@ void game_recover(void);
 float fuel_price(const Airport *ap);
 int repair_cost(void);
 
-/* render.c */
-void render_world(void);
-void world_to_screen(double wx, double wy, float *sx, float *sy);
+/* view.c */
+void view_update(const Input *in, float dt);   /* move the cameras */
+void view_draw(void);                        /* draw the 3D picture for this frame */
+void view_cockpit_input(const Input *in, float dt); /* touching the cockpit */
+int view_in_cockpit(void);
 
 /* ui.c */
 void ui_hud(void);
 void ui_draw_mode(void);
 void ui_input(const Input *in);
+int ui_wants_map(void);                      /* the map is on screen: no 3D picture needed */
+void ui_map_image(void);                     /* draw the map picture (instead of the 3D one) */
 void fmt_speed(char *buf, int n, float ms);
 void fmt_alt(char *buf, int n, float m);
 void fmt_vs(char *buf, int n, float ms);
 void fmt_money(char *buf, int n, int money);
-int ui_hud_touch(float x, float y);   /* 1 walk, 2 map, 3 menu, 0 none */
+int ui_hud_touch(float x, float y);   /* one of HB_* or 0 */
 int ui_in_title_menus(void);          /* the title screen or a menu opened from it */
+enum { HB_NONE, HB_CAM, HB_TIME, HB_WALK, HB_MAP, HB_MENU };
 
 #endif
