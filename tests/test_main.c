@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../src/game.h"
+#include "../src/audio.h"
 
 void soft_save_ppm(const char *path);
 extern int soft_draw;
@@ -47,6 +48,33 @@ static void log_ac(const char *tag)
     printf("[%s] t=%.0f x=%.0f alt=%.0f agl=%.0f ias=%.1f vy=%.1f pitch=%.1f thr=%.2f fuel=%.0f flaps=%d gnd=%d stall=%d ap=%d crashed=%d %s\n",
            tag, sim_time, a->x, a->y, a->agl, a->ias, a->vy, a->pitch * 57.3f, a->throttle, a->fuel, a->flaps, a->on_ground, a->stall,
            a->ap_on, a->crashed, a->crashed ? a->crash_reason : "");
+}
+
+/* mixes some sound, saves it as a .wav next to the screenshots, and says how loud it was (0..1) */
+static float listen(const char *name, float secs)
+{
+    int frames = (int)(secs * AUDIO_RATE);
+    int16_t *buf = malloc(frames * 4);
+    audio_mix(buf, frames);
+    double sum = 0;
+    for (int i = 0; i < frames * 2; i++) sum += (double)buf[i] * buf[i];
+    float rms = (float)sqrt(sum / (frames * 2)) / 32768.0f;
+    char p[256];
+    snprintf(p, sizeof p, "%s/%s.wav", outdir, name);
+    FILE *f = fopen(p, "wb");
+    if (f) {
+        unsigned hdr[11];
+        unsigned bytes = frames * 4;
+        memcpy(&hdr[0], "RIFF", 4); hdr[1] = 36 + bytes; memcpy(&hdr[2], "WAVE", 4);
+        memcpy(&hdr[3], "fmt ", 4); hdr[4] = 16; hdr[5] = 1 | (2 << 16); hdr[6] = AUDIO_RATE;
+        hdr[7] = AUDIO_RATE * 4; hdr[8] = 4 | (16 << 16); memcpy(&hdr[9], "data", 4); hdr[10] = bytes;
+        fwrite(hdr, 4, 11, f);
+        fwrite(buf, 4, frames, f);
+        fclose(f);
+    }
+    free(buf);
+    printf("  sound %s: level %.3f\n", name, rms);
+    return rms;
 }
 
 /* a simple robot pilot: holds a pitch angle */
@@ -145,6 +173,7 @@ int main(int argc, char **argv)
     game_init();
     run(3);
     snap("01_title");
+    CHECK(listen("title_music", 3) > 0.02f, "the title music should play");
 
     /* a new game: same world every test run */
     G.time_real = 1.25f;
@@ -153,6 +182,10 @@ int main(int argc, char **argv)
     snap("02_parked");
     log_ac("start");
     CHECK(G.mode == M_FLY && G.ac.on_ground, "should start parked in the plane");
+    listen("fade_out", 1.5f);
+    in.held = BTN_CROSS | BTN_R; run(1.0f); in.held = 0;
+    CHECK(listen("engine_power", 1.5f) > 0.01f, "the engine should be heard");
+    G.ac.throttle = 0; G.ac.u = 0;
 
     /* every plane must be able to take off, climb, and hold height on autopilot */
     int nplanes = getenv("FS2D_QUICK") ? 0 : NUM_PLANES;
@@ -224,6 +257,7 @@ int main(int argc, char **argv)
     CHECK(G.mode == M_WALK, "WALK button should get you out (mode %d)", G.mode);
     in.lx = -1; run(2.0f); in.lx = 0; run(0.3f);
     snap("20_walking");
+    listen("walking", 2);
     printf("walk x %.0f, prompt '%s'\n", G.walk_x, G.walk_prompt);
 
     Airport ap;
@@ -267,6 +301,7 @@ int main(int argc, char **argv)
         in.lx = -1; run(1.5f); in.lx = 0;
         printf("cabin scale %.2f mode %d\n", G.scale, G.mode);
         snap("41_cabin");
+        CHECK(listen("cabin", 2) > 0.005f, "the cabin should have sound");
         press(BTN_CROSS); run(0.2f);
         G.mode = M_FLY;
         G.env.time = env_day(&G.env) * 86400.0 + 22.5 * 3600.0;
@@ -275,6 +310,7 @@ int main(int argc, char **argv)
         G.set.weather = WX_STORM;
         run(2);
         snap("43_storm");
+        listen("storm", 3);
         G.env.time = env_day(&G.env) * 86400.0 + 13 * 3600.0;
         run(2);
         snap("44_storm_day");
@@ -289,6 +325,7 @@ int main(int argc, char **argv)
     in.ly = 0;
     run(2);
     snap("50_crash");
+    listen("crash", 2);
     CHECK(G.mode == M_CRASH, "a dive should end in a crash");
     press(BTN_CROSS); run(0.5f);
     CHECK(G.mode == M_FLY && !G.ac.crashed, "recover after a crash");

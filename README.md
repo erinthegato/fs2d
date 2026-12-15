@@ -11,7 +11,17 @@ A side-scrolling flight simulator for the PS Vita, drawn with simple vector shap
 - Fuel: every plane burns fuel. Buy more at the fuel pump.
 - Autopilot on every plane. With the autopilot on you can speed up time (up to x64) for long trips.
 - Weather that changes as you fly (clouds, rain, fog and thunderstorms) and a full day and night cycle.
-- Settings for graphics (terrain detail, clouds, rain, stars, city lights, scenery), day length, weather, units and controls.
+- Sound: engines that change with power (piston, turboprop and jet), wind, rain and thunder, cabin and airport
+  sounds, footsteps, landing gear, touchdowns, the stall horn, the autopilot chime, a cash sound for deliveries,
+  and title music. All made with ElevenLabs.
+- Settings for graphics (terrain detail, clouds, rain, stars, city lights, scenery), day length, weather, units,
+  controls, and sound effects and music volume.
+
+## Installing straight from GitHub on the Vita
+
+Once this repository is public, the newest VitaDrop can download the game without a phone:
+open **VitaDrop**, press **SELECT**, pick `erinthegato/fs2d`, press **X**, then press **SQUARE** to open VitaShell,
+go to `ux0:data/VitaDrop/`, select **fs2d.vpk** and press **X** to install.
 
 ## Installing on your Vita with VitaDrop
 
@@ -54,7 +64,9 @@ Your saved game and settings are kept in `ux0:data/FS2D/`.
 
 ## How it is built
 
-- `src/` is the game, in C. `plat_vita.c` is the only Vita-specific file (it uses vita2d).
+- `src/` is the game, in C. `plat_vita.c` is the only Vita-specific file (it uses vita2d and the Vita's audio output).
+- `snd/` holds the sounds as small .ogg files. `src/audio.c` mixes them, using
+  [stb_vorbis](https://github.com/nothings/stb) (public domain, `src/stb_vorbis.c`) to decode them.
 - `tests/` runs the same game on a normal computer: a robot pilot flies every plane, lands, walks
   around and opens every menu, and saves screenshots. Run it with `make -C tests && ./tests/fs2d_test shots`.
 - GitHub Actions builds `fs2d.vpk` on every push. Pushes to `main` publish a numbered release;

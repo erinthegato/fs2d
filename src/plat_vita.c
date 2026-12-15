@@ -5,11 +5,14 @@
 #include <psp2/io/stat.h>
 #include <psp2/power.h>
 #include <psp2/apputil.h>
+#include <psp2/audioout.h>
+#include <psp2/kernel/threadmgr.h>
 #include <vita2d.h>
 #include <string.h>
 #include <math.h>
 #include "platform.h"
 #include "game.h"
+#include "audio.h"
 
 /* vita-elf-create needs a little free room after the program code. If the code happens to end
  * just before the data starts, the build adds some padding here and tries again (see build.yml). */
@@ -96,6 +99,38 @@ void gfx_end(void)
 
 const char *plat_data_dir(void) { return "ux0:data/FS2D/"; }
 void plat_make_data_dir(void) { sceIoMkdir("ux0:data/FS2D", 0777); }
+const char *plat_asset_dir(void) { return "app0:"; }
+
+/* ---- sound: a thread that keeps the Vita's audio output fed ---- */
+static SceKernelLwMutexWork audio_mutex;
+static int audio_mutex_ok;
+void plat_audio_lock(void) { if (audio_mutex_ok) sceKernelLockLwMutex(&audio_mutex, 1, NULL); }
+void plat_audio_unlock(void) { if (audio_mutex_ok) sceKernelUnlockLwMutex(&audio_mutex, 1); }
+
+#define AUDIO_GRAIN 1024
+static int audio_thread(SceSize args, void *argp)
+{
+    (void)args; (void)argp;
+    static int16_t buf[2][AUDIO_GRAIN * 2];
+    int port = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_MAIN, AUDIO_GRAIN, AUDIO_RATE, SCE_AUDIO_OUT_MODE_STEREO);
+    if (port < 0) return 0;
+    int vol[2] = {SCE_AUDIO_VOLUME_0DB, SCE_AUDIO_VOLUME_0DB};
+    sceAudioOutSetVolume(port, SCE_AUDIO_VOLUME_FLAG_L_CH | SCE_AUDIO_VOLUME_FLAG_R_CH, vol);
+    int b = 0;
+    for (;;) {
+        audio_mix(buf[b], AUDIO_GRAIN);
+        sceAudioOutOutput(port, buf[b]);   /* waits until the previous piece has played */
+        b ^= 1;
+    }
+    return 0;
+}
+
+static void audio_start(void)
+{
+    audio_mutex_ok = sceKernelCreateLwMutex(&audio_mutex, "fs2d_audio", 0, 0, NULL) >= 0;
+    SceUID th = sceKernelCreateThread("fs2d_audio", audio_thread, 0x10000100, 0x40000, 0, 0, NULL);
+    if (th >= 0) sceKernelStartThread(th, 0, NULL);
+}
 
 static float stick(unsigned char v)
 {
@@ -127,6 +162,7 @@ int main(void)
     sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
 
     game_init();
+    audio_start();
 
     unsigned prev = 0;
     int was_touch = 0;

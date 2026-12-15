@@ -26,6 +26,8 @@ typedef struct {
     int units;            /* 0 knots/feet, 1 km/h/metres */
     int invert_pitch;     /* 0/1 */
     int hud;              /* 0 full, 1 minimal */
+    int sound_vol;        /* 0..10 */
+    int music_vol;        /* 0..10 */
 } Settings;
 
 enum { JOB_PAX, JOB_CARGO, JOB_MAIL };
@@ -141,5 +143,6 @@ void fmt_alt(char *buf, int n, float m);
 void fmt_vs(char *buf, int n, float ms);
 void fmt_money(char *buf, int n, int money);
 int ui_hud_touch(float x, float y);   /* 1 walk, 2 map, 3 menu, 0 none */
+int ui_in_title_menus(void);          /* the title screen or a menu opened from it */
 
 #endif

@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "game.h"
+#include "audio.h"
 
 void game_enter_title(void);
 
@@ -297,6 +298,12 @@ void ui_hud(void)
 static int settings_from = M_TITLE;
 static int help_from = M_TITLE;
 
+int ui_in_title_menus(void)
+{
+    return G.mode == M_TITLE || G.mode == M_CONFIRM_NEW ||
+           (G.mode == M_SETTINGS && settings_from == M_TITLE) || (G.mode == M_HELP && help_from == M_TITLE);
+}
+
 typedef struct { int id; char label[64]; int enabled; } Item;
 
 static void menu_box(float x, float y, float w, float h, const char *title)
@@ -319,6 +326,7 @@ static void draw_items(const Item *it, int n, int cursor, float x, float y, floa
 static int move_cursor(const Input *in, int cur, int n)
 {
     if (n <= 0) return 0;
+    int before = cur;
     static float hold = 0;
     if (in->pressed & BTN_UP) cur--;
     if (in->pressed & BTN_DOWN) cur++;
@@ -332,6 +340,7 @@ static int move_cursor(const Input *in, int cur, int n)
     }
     if (cur < 0) cur = n - 1;
     if (cur >= n) cur = 0;
+    if (cur != before) audio_play(SND_CLICK, 0.5f, 1.0f);
     return cur;
 }
 
@@ -683,7 +692,7 @@ static void map_input(const Input *in)
 
 /* ---- settings ---- */
 
-#define NUM_SETTINGS 13
+#define NUM_SETTINGS 15
 
 static void setting_text(int i, char *name, char *val, int n)
 {
@@ -706,6 +715,8 @@ static void setting_text(int i, char *name, char *val, int n)
     case 9: strcpy(name, "Pitch control"); snprintf(val, n, "%s", s->invert_pitch ? "Push up to climb" : "Pull back to climb"); break;
     case 10: strcpy(name, "Instruments"); snprintf(val, n, "%s", s->hud ? "Minimal" : "Full"); break;
     case 11: strcpy(name, "Show FPS"); snprintf(val, n, "%s", onoff[s->show_fps]); break;
+    case 12: strcpy(name, "Sound effects volume"); if (s->sound_vol) snprintf(val, n, "%d", s->sound_vol); else snprintf(val, n, "Off"); break;
+    case 13: strcpy(name, "Music volume"); if (s->music_vol) snprintf(val, n, "%d", s->music_vol); else snprintf(val, n, "Off"); break;
     default: strcpy(name, "Back"); val[0] = 0; break;
     }
 }
@@ -727,8 +738,12 @@ static void setting_change(int i, int d)
     case 9: CYC(s->invert_pitch, 2); break;
     case 10: CYC(s->hud, 2); break;
     case 11: CYC(s->show_fps, 2); break;
+    case 12: s->sound_vol += d; if (s->sound_vol < 0) s->sound_vol = 0; if (s->sound_vol > 10) s->sound_vol = 10; break;
+    case 13: s->music_vol += d; if (s->music_vol < 0) s->music_vol = 0; if (s->music_vol > 10) s->music_vol = 10; break;
     }
     #undef CYC
+    audio_volumes(s->sound_vol / 10.0f, s->music_vol / 10.0f);
+    audio_play(SND_CLICK, 0.5f, 1.1f);
 }
 
 static void settings_draw(void)
@@ -738,13 +753,13 @@ static void settings_draw(void)
     for (int i = 0; i < NUM_SETTINGS; i++) {
         char name[48], val[48];
         setting_text(i, name, val, sizeof val);
-        float y = 88 + i * 30;
-        if (i == G.cursor2) gfx_rect(SCREEN_W / 2 - 290, y - 2, 580, 28, RGBA(80, 160, 230, 110));
-        gfx_text(SCREEN_W / 2 - 276, y + 4, 18, C_TEXT, name);
+        float y = 86 + i * 26;
+        if (i == G.cursor2) gfx_rect(SCREEN_W / 2 - 290, y - 2, 580, 25, RGBA(80, 160, 230, 110));
+        gfx_text(SCREEN_W / 2 - 276, y + 3, 17, C_TEXT, name);
         if (val[0]) {
             char v2[64];
             snprintf(v2, sizeof v2, "<  %s  >", val);
-            gfx_text_r(SCREEN_W / 2 + 276, y + 4, 18, C_ACC, v2);
+            gfx_text_r(SCREEN_W / 2 + 276, y + 3, 17, C_ACC, v2);
         }
     }
     gfx_text_c(SCREEN_W / 2, SCREEN_H - 50, 15, C_DIM, "up/down: choose   left/right: change   O: back");
@@ -755,7 +770,7 @@ static void settings_input(const Input *in)
     G.cursor2 = move_cursor(in, G.cursor2, NUM_SETTINGS);
     if (in->pressed & BTN_LEFT) setting_change(G.cursor2, -1);
     if ((in->pressed & BTN_RIGHT) || ((in->pressed & BTN_CROSS) && G.cursor2 < NUM_SETTINGS - 1)) setting_change(G.cursor2, 1);
-    if (in->tapped) for (int i = 0; i < NUM_SETTINGS; i++) if (in->ty >= 86 + i * 30 && in->ty < 116 + i * 30) {
+    if (in->tapped) for (int i = 0; i < NUM_SETTINGS; i++) if (in->ty >= 84 + i * 26 && in->ty < 110 + i * 26) {
         if (i == NUM_SETTINGS - 1) goto back;
         if (G.cursor2 == i) setting_change(i, in->tx < SCREEN_W / 2 ? -1 : 1);
         G.cursor2 = i;

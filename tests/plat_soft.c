@@ -94,6 +94,13 @@ void gfx_end(void) {}
 
 const char *plat_data_dir(void) { return "/tmp/fs2d_test/"; }
 void plat_make_data_dir(void) { if (system("mkdir -p /tmp/fs2d_test")) {} }
+#ifndef ASSET_DIR
+#define ASSET_DIR "./"
+#endif
+const char *plat_asset_dir(void) { return ASSET_DIR; }
+/* the test calls audio_mix itself on the same thread, so no locking is needed */
+void plat_audio_lock(void) {}
+void plat_audio_unlock(void) {}
 
 void soft_save_ppm(const char *path)
 {

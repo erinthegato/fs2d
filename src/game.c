@@ -3,7 +3,9 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <stddef.h>
 #include "game.h"
+#include "audio.h"
 #include "noise.h"
 
 Game G;
@@ -39,6 +41,8 @@ static void settings_default(Settings *s)
     s->scenery = 1;
     s->day_len = 1;
     s->weather = WX_DYNAMIC;
+    s->sound_vol = 8;
+    s->music_vol = 6;
 }
 
 static void path(char *out, int n, const char *file)
@@ -68,7 +72,10 @@ static void settings_load(void)
     if (!f) return;
     unsigned magic = 0;
     Settings s;
-    if (fread(&magic, sizeof magic, 1, f) == 1 && magic == SAVE_MAGIC && fread(&s, sizeof s, 1, f) == 1) G.set = s;
+    settings_default(&s);
+    /* settings saved by an older version are shorter; the new ones keep their defaults */
+    if (fread(&magic, sizeof magic, 1, f) == 1 && magic == SAVE_MAGIC &&
+        fread(&s, 1, sizeof s, f) >= offsetof(Settings, sound_vol)) G.set = s;
     fclose(f);
 }
 
@@ -374,6 +381,7 @@ static void check_delivery(void)
     G.points += G.job.points;
     G.deliveries++;
     toast(RGB(150, 255, 170), "Delivered to %s! +$%d  +%d points", ap.code, G.job.reward, G.job.points);
+    audio_play(SND_CASH, 0.8f, 1.0f);
     memset(&G.job, 0, sizeof G.job);
     G.ac.payload = 0;
     check_unlocks();
@@ -554,6 +562,7 @@ static void flight_events(void)
         if (vs < 0.6f) toast(RGB(150, 255, 170), "Butter! Perfect landing (%.1f m/s)", vs);
         else if (vs < 1.6f) toast(RGB(150, 255, 170), "Nice landing (%.1f m/s)", vs);
         else toast(RGB(255, 220, 120), "Firm landing (%.1f m/s)", vs);
+        audio_play(SND_TOUCHDOWN, fminf(1.0f, 0.35f + vs * 0.25f), 1.0f);
         G.tc_idx = 0;
     }
     if (a->fuel_out) {
@@ -568,6 +577,7 @@ static void flight_events(void)
         G.tc_idx = 0;
     }
     if (a->crashed && G.mode != M_CRASH && G.mode != M_TITLE) {
+        audio_play(SND_CRASH, 1.0f, 1.0f);
         G.mode = M_CRASH;
         G.tc_idx = 0;
     }
@@ -788,10 +798,103 @@ static void title_update(float dt)
 
 /* ------------------------------------------------------------------ main */
 
+/* ------------------------------------------------------------------ sound */
+
+/* every frame: say how loud each looping sound should be, and spot moments that make a noise */
+static void sounds_update(float dt)
+{
+    static int prev_ap, prev_gear, prev_type = -1, prev_mode = -1;
+    static float prev_flash, run, thr;
+    static int prev_step;
+    Aircraft *a = &G.ac;
+    const PlaneSpec *s = &PLANES[a->type];
+    float want[SND_NUM_LOOPS], pitch[SND_NUM_LOOPS];
+    for (int i = 0; i < SND_NUM_LOOPS; i++) { want[i] = 0; pitch[i] = 1; }
+
+    audio_volumes(G.set.sound_vol / 10.0f, G.set.music_vol / 10.0f);
+    int title = ui_in_title_menus();
+    audio_music(title);
+    int m = G.mode;
+    int world = m == M_FLY || m == M_CABIN || m == M_WALK || m == M_CRASH;
+    float muffle = world ? 1.0f : 0.25f;          /* menus over the game keep things quiet */
+
+    if (!title) {
+        /* engine: spins up and down instead of jumping */
+        int jet = s->engines == ENG_TAIL_JETS || s->engines == ENG_WING_JETS;
+        float on = a->engine_on && !a->crashed ? 1.0f : 0.0f;
+        run += (on - run) * fminf(1.0f, dt * (jet ? 0.7f : 2.0f));
+        thr += (a->throttle * on - thr) * fminf(1.0f, dt * (jet ? 0.8f : 3.0f));
+        int eng = s->engines == ENG_NOSE_PROP ? SND_ENG_PISTON : s->engines == ENG_WING_PROPS ? SND_ENG_TURBOPROP : SND_ENG_JET;
+        float ev = run * (0.25f + 0.55f * thr);
+        float spd = fminf(1.0f, a->ias / 250.0f);
+        if (eng == SND_ENG_PISTON) pitch[eng] = 0.75f + 0.5f * thr + 0.05f * spd;
+        else if (eng == SND_ENG_TURBOPROP) pitch[eng] = 0.85f + 0.3f * thr + 0.05f * spd;
+        else pitch[eng] = 0.7f + 0.45f * thr + 0.05f * spd;
+        pitch[eng] *= 0.3f + 0.7f * run;
+
+        double x = m == M_WALK ? G.walk_x : a->x;
+        float rain = env_rain(&G.env, x);
+        float w = a->on_ground ? 0 : fminf(1.0f, fmaxf(0.0f, (a->ias - 15.0f) / 110.0f));
+        Airport ap;
+        int at_airport = airport_at(x, &ap);
+
+        if (m == M_WALK) {
+            float d = (float)fabs(G.walk_x - a->x);
+            want[eng] = ev / (1.0f + d / 25.0f);
+            want[SND_WIND] = fminf(0.3f, 0.06f + fabsf(env_wind(&G.env, x, 2, 2)) * 0.02f);
+            pitch[SND_WIND] = 0.8f;
+            want[SND_RAIN] = rain * 0.7f;
+            if (at_airport) want[SND_AIRFIELD] = 0.45f;
+        } else if (m == M_CABIN) {
+            want[eng] = ev * 0.5f;
+            want[SND_WIND] = w * 0.15f;
+            pitch[SND_WIND] = 0.8f + 0.3f * w;
+            want[SND_RAIN] = rain * 0.25f;
+            want[SND_CABIN] = 0.5f;
+        } else {
+            want[eng] = ev;
+            want[SND_WIND] = w * 0.5f + fminf(0.15f, fabsf(a->gust_v) * 0.03f) * w;
+            pitch[SND_WIND] = 0.8f + 0.4f * w;
+            want[SND_RAIN] = rain * 0.55f;
+            if (a->on_ground && at_airport && a->ias < 30) want[SND_AIRFIELD] = 0.3f;
+            if (a->stall && !a->on_ground && !a->crashed) want[SND_STALL] = 0.55f;
+        }
+        if (m == M_CRASH) { want[SND_WIND] = 0; want[SND_STALL] = 0; }
+
+        /* thunder when lightning flashes */
+        if (G.env.flash > prev_flash + 0.3f && world) {
+            float storm = env_storm(&G.env, x);
+            audio_play(SND_THUNDER, (0.5f + 0.5f * storm) * (m == M_CABIN ? 0.6f : 1.0f), 0.85f + 0.25f * (hash32((uint32_t)(G.time_real * 100)) % 100) / 100.0f);
+        }
+
+        /* gear motor and autopilot chime, but not when a plane is first set up */
+        if (prev_type == a->type && prev_mode != M_TITLE && !a->crashed) {
+            if (a->gear_down != prev_gear && s->retract) audio_play(SND_GEAR, 0.6f, 1.0f);
+            if (prev_ap && !a->ap_on) audio_play(SND_AP_OFF, 0.6f, 1.0f);
+        }
+
+        /* footsteps: one for each half swing of the legs */
+        int step = (int)floorf(G.walk_phase / 3.14159f);
+        if ((m == M_WALK || m == M_CABIN) && step != prev_step && G.walk_phase > 0 && (m == M_CABIN || G.walk_jump <= 0))
+            audio_play(SND_FOOTSTEP, m == M_CABIN ? 0.35f : 0.5f, (step & 1) ? 0.95f : 1.05f);
+        prev_step = step;
+    } else {
+        run = 0; thr = 0;
+    }
+
+    for (int i = 0; i < SND_NUM_LOOPS; i++) audio_loop(i, want[i] * muffle, pitch[i]);
+    prev_flash = G.env.flash;
+    prev_ap = a->ap_on;
+    prev_gear = a->gear_down;
+    prev_type = a->type;
+    prev_mode = title ? M_TITLE : m;
+}
+
 void game_init(void)
 {
     memset(&G, 0, sizeof G);
     settings_load();
+    audio_init();
     SaveData d;
     G.has_save = read_save(&d);
     G.mode = M_TITLE;
@@ -853,6 +956,7 @@ void game_frame(const Input *in, float dt)
         break;
     }
     camera_update(dt);
+    sounds_update(dt);
 
     render_world();
     ui_hud();

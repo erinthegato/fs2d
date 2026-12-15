@@ -33,6 +33,7 @@ add_executable(${PROJECT_NAME}
   src/game.c
   src/render.c
   src/ui.c
+  src/audio.c
 )
 
 target_include_directories(${PROJECT_NAME} PRIVATE src)
@@ -49,6 +50,7 @@ target_link_libraries(${PROJECT_NAME}
   SceCommonDialog_stub
   SceAppMgr_stub
   SceAppUtil_stub
+  SceAudio_stub
   ScePower_stub
   SceLibKernel_stub
   freetype
@@ -67,4 +69,21 @@ vita_create_vpk(fs2d.vpk ${VITA_TITLEID} eboot.bin
   FILE sce_sys/livearea/contents/bg.png sce_sys/livearea/contents/bg.png
   FILE sce_sys/livearea/contents/startup.png sce_sys/livearea/contents/startup.png
   FILE sce_sys/livearea/contents/template.xml sce_sys/livearea/contents/template.xml
+  FILE snd/airfield.ogg snd/airfield.ogg
+  FILE snd/ap_off.ogg snd/ap_off.ogg
+  FILE snd/cabin.ogg snd/cabin.ogg
+  FILE snd/cash.ogg snd/cash.ogg
+  FILE snd/click.ogg snd/click.ogg
+  FILE snd/crash.ogg snd/crash.ogg
+  FILE snd/eng_jet.ogg snd/eng_jet.ogg
+  FILE snd/eng_piston.ogg snd/eng_piston.ogg
+  FILE snd/eng_turboprop.ogg snd/eng_turboprop.ogg
+  FILE snd/footstep.ogg snd/footstep.ogg
+  FILE snd/gear.ogg snd/gear.ogg
+  FILE snd/music_title.ogg snd/music_title.ogg
+  FILE snd/rain.ogg snd/rain.ogg
+  FILE snd/stall.ogg snd/stall.ogg
+  FILE snd/thunder.ogg snd/thunder.ogg
+  FILE snd/touchdown.ogg snd/touchdown.ogg
+  FILE snd/wind.ogg snd/wind.ogg
 )
