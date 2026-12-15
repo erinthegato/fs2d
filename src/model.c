@@ -543,8 +543,11 @@ void model_draw_plane(const Aircraft *a, const Xform *xf, int inside, float time
         p.z = xf->z + xf->rot[2] * pm->prop_pos[i][0] + xf->rot[5] * pm->prop_pos[i][1] + xf->rot[8] * pm->prop_pos[i][2];
         Xform r;
         xf_local(&r, &p, 0, 0, 0, 2, a->prop_spin * (i & 1 ? -1.0f : 1.0f));
-        if (a->engine_rpm > 0.35f) mesh_draw_ex(&pm->disc, &r, NULL, pm->disc.flags, 0.8f);
-        else mesh_draw(&pm->prop, &r);
+        if (a->engine_rpm > 0.35f) {
+            /* from the cockpit a fast prop is only a faint haze */
+            if (inside) mesh_draw_ex(&pm->disc, &r, NULL, (pm->disc.flags & ~R3D_HALF) | R3D_ADD, 0.18f);
+            else mesh_draw_ex(&pm->disc, &r, NULL, pm->disc.flags, 0.8f);
+        } else mesh_draw(&pm->prop, &r);
     }
 }
 
