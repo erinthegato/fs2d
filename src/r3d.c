@@ -333,6 +333,7 @@ static void raster_rows(const Cmd *c, int y0, int y1)
     const int ztest = !(flags & (R3D_NO_ZTEST | R3D_SKY)), zwrite = !(flags & (R3D_NO_ZWRITE | R3D_SKY));
     const int half = flags & R3D_HALF, add = flags & R3D_ADD, persp = flags & 0x10000;
     const int dith = r3d_opt.dither;
+    const float zmul = (flags & R3D_DECAL) ? 1.025f : 1.0f;
     const int fr = g_fog_r, fg = g_fog_g, fb = g_fog_b;
     const float *X = c->x, *Y = c->y;
     int wm = tex ? tex->w - 1 : 0, hm = tex ? tex->h - 1 : 0, wb = tex ? tex->wbits : 0;
@@ -390,7 +391,7 @@ static void raster_rows(const Cmd *c, int y0, int y1)
             }
             seg_left--;
             int cr, cg, cb;
-            if (ztest && iz <= zrow[x]) goto next;
+            if (ztest && iz * zmul <= zrow[x]) goto next;
             if (tex) {
                 px16 t = tp[(((v >> 16) & hm) << wb) | ((u >> 16) & wm)];
                 if (!(t & 0x8000)) goto next;

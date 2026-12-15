@@ -49,7 +49,8 @@ enum {
     R3D_NO_ZWRITE = 16,
     R3D_NO_ZTEST = 32,
     R3D_NO_FOG = 64,
-    R3D_SKY = 128       /* sky: never fogged, drawn behind everything */
+    R3D_SKY = 128,      /* sky: never fogged, drawn behind everything */
+    R3D_DECAL = 256     /* painted on the ground (runways): wins against the ground just under it */
 };
 
 typedef struct {
