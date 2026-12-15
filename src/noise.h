@@ -70,4 +70,51 @@ static inline double ridge(double x, uint32_t seed, int octaves)
     return sum / norm;
 }
 
+/* ---- 2D versions, for the map seen from above ---- */
+
+static inline float hash2i(int32_t ix, int32_t iz, uint32_t seed)
+{
+    uint32_t h = hash32((uint32_t)ix * 0x8da6b343u ^ hash32((uint32_t)iz * 0xd8163841u + seed));
+    return (h >> 8) * (1.0f / 16777216.0f);
+}
+
+/* smooth value noise on a square grid, about -1..1 */
+static inline double vnoise2(double x, double z, uint32_t seed)
+{
+    double fx = floor(x), fz = floor(z);
+    int32_t ix = (int32_t)(int64_t)fx, iz = (int32_t)(int64_t)fz;
+    double tx = smooth01(x - fx), tz = smooth01(z - fz);
+    double a = hash2i(ix, iz, seed), b = hash2i(ix + 1, iz, seed);
+    double c = hash2i(ix, iz + 1, seed), d = hash2i(ix + 1, iz + 1, seed);
+    double ab = a + (b - a) * tx, cd = c + (d - c) * tx;
+    return (ab + (cd - ab) * tz) * 2.0 - 1.0;
+}
+
+static inline double fbm2(double x, double z, uint32_t seed, int octaves)
+{
+    double sum = 0, amp = 0.5, norm = 0;
+    for (int o = 0; o < octaves; o++) {
+        sum += vnoise2(x, z, seed + (uint32_t)o * 1013u) * amp;
+        norm += amp;
+        double nx = x * 1.62 - z * 1.18 + 17.17, nz = x * 1.18 + z * 1.62 - 4.31;  /* turn each layer */
+        x = nx; z = nz;
+        amp *= 0.5;
+    }
+    return sum / norm;
+}
+
+static inline double ridge2(double x, double z, uint32_t seed, int octaves)
+{
+    double sum = 0, amp = 0.5, norm = 0;
+    for (int o = 0; o < octaves; o++) {
+        double n = 1.0 - fabs(vnoise2(x, z, seed + (uint32_t)o * 7919u));
+        sum += n * n * amp;
+        norm += amp;
+        double nx = x * 1.71 - z * 1.07 + 3.3, nz = x * 1.07 + z * 1.71 + 9.1;
+        x = nx; z = nz;
+        amp *= 0.5;
+    }
+    return sum / norm;
+}
+
 #endif

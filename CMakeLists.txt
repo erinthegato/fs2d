@@ -31,7 +31,13 @@ add_executable(${PROJECT_NAME}
   src/env.c
   src/sim.c
   src/game.c
-  src/render.c
+  src/view.c
+  src/r3d.c
+  src/tex.c
+  src/mesh.c
+  src/scene.c
+  src/model.c
+  src/cockpit.c
   src/ui.c
   src/audio.c
 )

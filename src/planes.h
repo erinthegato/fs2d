@@ -54,35 +54,4 @@ typedef struct {
 #define NUM_PLANES 7
 extern const PlaneSpec PLANES[NUM_PLANES];
 
-/* where and how to draw a plane on screen */
-typedef struct {
-    float sx, sy;      /* screen position of the plane's middle */
-    float scale;       /* pixels per metre */
-    float pitch;       /* radians, nose up positive */
-    float fx;          /* +1 facing right, -1 facing left, in between while turning */
-} PlaneXf;
-
-void xf_point(const PlaneXf *xf, float lx, float ly, float *ox, float *oy);
-
-typedef struct {
-    float gear;        /* 0 up .. 1 down */
-    float prop_spin;   /* radians, for spinning propellers */
-    float throttle;
-    int engine_on;
-    int night;         /* draw lights */
-    float flash_t;     /* time for flashing lights */
-    float light;       /* 0 dark .. 1 daylight, darkens the paint */
-    int flaps;         /* 0..3 */
-    int crashed;
-} PlaneLook;
-
-void plane_draw(const PlaneSpec *p, const PlaneXf *xf, const PlaneLook *look);
-/* cut-away view of the cabin for walking inside; seated = passengers aboard */
-void plane_draw_cabin(const PlaneSpec *p, const PlaneXf *xf, const PlaneLook *look, int seated, u32 window_col);
-float plane_cabin_floor(const PlaneSpec *p);   /* local y of the cabin floor */
-float plane_cockpit_x(const PlaneSpec *p);     /* local x of the cockpit door */
-
-/* a little person; facing = +1/-1, walk = animation phase, scale = pixels per metre */
-void draw_person(float sx, float sy, float scale, int facing, float walk, u32 shirt, float light);
-
 #endif

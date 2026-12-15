@@ -4,6 +4,7 @@
 #include <string.h>
 #include "game.h"
 #include "audio.h"
+#include "cockpit.h"
 
 void game_enter_title(void);
 
@@ -69,26 +70,36 @@ static void fmt_dist(char *buf, int n, double m)
 
 /* ------------------------------------------------------------------ HUD */
 
+/* a compass bearing as text, like "045" */
+static void fmt_bearing(char *buf, int n, double x0, double z0, double x1, double z1)
+{
+    int deg = (int)lroundf(world_bearing(x0, z0, x1, z1) * 57.29578f) % 360;
+    if (deg == 0) deg = 360;
+    snprintf(buf, n, "%03d", deg);
+}
+
+/* the buttons along the top right */
 typedef struct { float x, y, w, h; const char *label; } Button;
-static const Button HUD_BTN[3] = {
-    {700, 496, 78, 40, "WALK"}, {784, 496, 78, 40, "MAP"}, {868, 496, 78, 40, "MENU"},
+#define NUM_HUD_BTN 5
+static const Button HUD_BTN[NUM_HUD_BTN] = {
+    {566, 8, 72, 38, "CAM"}, {644, 8, 72, 38, "TIME"}, {722, 8, 72, 38, "WALK"}, {800, 8, 72, 38, "MAP"}, {878, 8, 72, 38, "MENU"},
 };
 
 int ui_hud_touch(float x, float y)
 {
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < NUM_HUD_BTN; i++)
         if (x >= HUD_BTN[i].x && x <= HUD_BTN[i].x + HUD_BTN[i].w && y >= HUD_BTN[i].y && y <= HUD_BTN[i].y + HUD_BTN[i].h) return i + 1;
     return 0;
 }
 
-static void draw_buttons(int walk_ok)
+static void draw_buttons(const int *on, const char *walk_label)
 {
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < NUM_HUD_BTN; i++) {
         const Button *b = &HUD_BTN[i];
-        int on = i != 0 || walk_ok;
-        gfx_rect(b->x, b->y, b->w, b->h, RGBA(8, 14, 24, on ? 170 : 90));
-        gfx_frame(b->x, b->y, b->w, b->h, 2, on ? RGBA(120, 200, 255, 170) : RGBA(120, 140, 160, 80));
-        gfx_text_c(b->x + b->w / 2, b->y + 11, 16, on ? C_TEXT : RGBA(150, 160, 170, 120), b->label);
+        const char *label = i == 2 && walk_label ? walk_label : b->label;
+        gfx_rect(b->x, b->y, b->w, b->h, RGBA(8, 14, 24, on[i] ? 170 : 90));
+        gfx_frame(b->x, b->y, b->w, b->h, 2, on[i] ? RGBA(120, 200, 255, 170) : RGBA(120, 140, 160, 80));
+        gfx_text_c(b->x + b->w / 2, b->y + 11, 16, on[i] ? C_TEXT : RGBA(150, 160, 170, 120), label);
     }
 }
 
@@ -106,180 +117,240 @@ static void draw_toasts(float y, float step)
     for (int i = 0; i < MAX_TOASTS; i++) {
         if (G.toast[i].t <= 0) continue;
         int a = G.toast[i].t < 1 ? (int)(255 * G.toast[i].t) : 255;
-        float w = gfx_text_width(18, G.toast[i].text) + 30;
-        gfx_rect(SCREEN_W / 2 - w / 2, y, w, 30, RGBA(8, 14, 24, a * 3 / 4));
-        gfx_text_c(SCREEN_W / 2, y + 6, 18, col_alpha(G.toast[i].col, a), G.toast[i].text);
+        float size = 17;
+        float w = gfx_text_width(size, G.toast[i].text);
+        if (w > SCREEN_W - 60) { size = size * (SCREEN_W - 60) / w; w = gfx_text_width(size, G.toast[i].text); }
+        w += 30;
+        gfx_rect(SCREEN_W / 2 - w / 2, y, w, 28, RGBA(8, 14, 24, a * 3 / 4));
+        gfx_text_c(SCREEN_W / 2, y + 5, size, col_alpha(G.toast[i].col, a), G.toast[i].text);
         y += step;
     }
 }
 
+static void here_pos(double *x, double *z)
+{
+    if (G.mode == M_WALK || G.back_mode == M_WALK) { *x = G.walk_x; *z = G.walk_z; }
+    else { *x = G.ac.x; *z = G.ac.z; }
+}
+
 static void draw_job_line(float y)
 {
-    char buf[128], d[32];
+    char buf[128], d[32], b[8];
+    double hx, hz;
+    here_pos(&hx, &hz);
+    gfx_panel(10, y, 540, 40);
     if (G.job.active) {
-        double dx = G.job.to_x - (G.mode == M_WALK ? G.walk_x : G.ac.x);
-        fmt_dist(d, sizeof d, dx);
+        fmt_dist(d, sizeof d, world_dist(hx, hz, G.job.to_x, G.job.to_z));
+        fmt_bearing(b, sizeof b, hx, hz, G.job.to_x, G.job.to_z);
         if (G.job.kind == JOB_PAX) snprintf(buf, sizeof buf, "%d passenger%s to %s %s", G.job.pax, G.job.pax == 1 ? "" : "s", G.job.to_code, G.job.to_name);
         else snprintf(buf, sizeof buf, "%s %d kg to %s %s", G.job.kind == JOB_MAIL ? "Mail" : "Cargo", (int)G.job.cargo_kg, G.job.to_code, G.job.to_name);
-        gfx_panel(10, y, 520, 40);
         gfx_text(22, y + 4, 16, C_TEXT, buf);
-        char line2[64];
-        snprintf(line2, sizeof line2, "%s %s   pays $%d", dx < 0 ? "<<" : ">>", d, G.job.reward);
+        char line2[80];
+        snprintf(line2, sizeof line2, "Fly %s for %s   pays $%d", b, d, G.job.reward);
         gfx_text(22, y + 21, 15, C_ACC, line2);
     } else {
-        gfx_panel(10, y, 520, 40);
-        gfx_text(22, y + 11, 16, C_DIM, "No job. Park at an airport and visit the terminal.");
+        gfx_text(22, y + 12, 14, C_DIM, "No job. Visit an airport terminal to find one.");
     }
 }
 
-static void draw_money(void)
+static void money_text(char *b, int n)
 {
-    char m[40], b[64];
+    char m[40];
     fmt_money(m, sizeof m, G.money);
-    snprintf(b, sizeof b, "%s  %d pts", m, G.points);
-    gfx_panel(536, 496, 158, 40);
-    gfx_text_c(615, 508, b[0] && strlen(b) > 15 ? 13 : 15, G.money < 0 ? C_BAD : C_GOOD, b);
+    snprintf(b, n, "%s  %d pts", m, G.points);
+}
+
+/* rain on the screen: streaks that fall (faster when flying fast) */
+static void draw_rain(double x, double z, float speed, int covered)
+{
+    static float last;
+    float dt = G.time_real - last;
+    last = G.time_real;
+    if (dt < 0 || dt > 0.1f) dt = 0.03f;
+    if (!G.set.rain_fx || covered) return;
+    float rain = env_rain(&G.env, x, z);
+    if (rain < 0.05f) return;
+    int n = (int)(MAX_RAIN * rain * (G.set.rain_fx == 1 ? 0.45f : 1.0f));
+    float slant = fminf(speed * 0.004f, 0.9f);
+    float fall = 900 + speed * 6;
+    for (int i = 0; i < n && i < MAX_RAIN; i++) {
+        G.rain_y[i] += fall * dt;
+        G.rain_x[i] -= fall * slant * dt;
+        if (G.rain_y[i] > SCREEN_H) { G.rain_y[i] -= SCREEN_H + 30; G.rain_x[i] = (float)((i * 7919 + (int)(G.time_real * 1000)) % (SCREEN_W + 200)); }
+        if (G.rain_x[i] < -20) G.rain_x[i] += SCREEN_W + 40;
+        float len = 18 + speed * 0.08f;
+        gfx_line(G.rain_x[i], G.rain_y[i], G.rain_x[i] + len * slant, G.rain_y[i] - len, 1.5f, RGBA(200, 215, 235, 110));
+    }
+}
+
+static void prompt_box(const char *t)
+{
+    if (!t[0]) return;
+    float w = gfx_text_width(22, t) + 40;
+    gfx_rect(SCREEN_W / 2 - w / 2, 112, w, 38, RGBA(8, 14, 24, 200));
+    gfx_text_c(SCREEN_W / 2, 120, 22, C_ACC, t);
 }
 
 static void hud_fly(void)
 {
     const Aircraft *a = &G.ac;
     const PlaneSpec *s = &PLANES[a->type];
-    char b1[48], b2[48], b3[48], buf[96];
-    int minimal = G.set.hud == 1;
+    char b1[48], b2[48], b3[48], buf[128];
+    int level = G.set.hud;                 /* 0 full, 1 minimal, 2 off */
+    int cockpit = view_in_cockpit();
 
-    /* left: speed and height */
-    gfx_panel(10, 10, 230, minimal ? 58 : 104);
-    fmt_speed(b1, sizeof b1, a->ias);
-    snprintf(buf, sizeof buf, "SPEED  %s", b1);
-    u32 sc = a->ias < a->vs_stall * 1.1f && !a->on_ground ? C_BAD : C_TEXT;
-    gfx_text(22, 16, 20, sc, buf);
-    fmt_alt(b2, sizeof b2, (float)a->y);
-    snprintf(buf, sizeof buf, "HEIGHT %s", b2);
-    gfx_text(22, 40, 20, C_TEXT, buf);
-    if (!minimal) {
-        fmt_vs(b3, sizeof b3, a->vy);
-        snprintf(buf, sizeof buf, "CLIMB %s   PITCH %+d", b3, (int)lroundf(a->pitch * 57.3f));
-        gfx_text(22, 66, 15, C_DIM, buf);
-        fmt_alt(b2, sizeof b2, a->agl > 0 ? a->agl : 0);
-        fmt_speed(b1, sizeof b1, fabsf(a->gs));
-        snprintf(buf, sizeof buf, "ABOVE GROUND %s  GS %s", b2, b1);
-        gfx_text(22, 84, 15, C_DIM, buf);
+    draw_rain(G.view.x, G.view.z, a->gs, 0);
+
+    /* top left: autopilot, time, clock, weather */
+    if (level < 2) {
+        gfx_panel(10, 8, 548, level == 0 ? 52 : 30);
+        if (a->ap_on) {
+            fmt_alt(b2, sizeof b2, a->ap_alt);
+            fmt_speed(b1, sizeof b1, a->ap_spd);
+            if (a->ap_mode == AP_NAV && a->ap_nav_valid) snprintf(buf, sizeof buf, "AUTOPILOT  NAV  %s  %s", b2, b1);
+            else snprintf(buf, sizeof buf, "AUTOPILOT  HDG %03d  %s  %s", ((int)lroundf(a->ap_hdg * 57.29578f) + 360) % 360, b2, b1);
+            gfx_text(22, 14, 16, C_GOOD, buf);
+        } else {
+            gfx_text(22, 14, 16, C_DIM, "AUTOPILOT off  (triangle)");
+        }
+        if (G.tc_idx > 0) {
+            snprintf(buf, sizeof buf, "TIME x%d", (int)game_tc());
+            gfx_text_r(546, 14, 16, C_WARN, buf);
+        }
+        if (level == 0) {
+            float h = env_hour(&G.env);
+            money_text(b1, sizeof b1);
+            float room = 546 - 22 - gfx_text_width(14, b1) - 12;
+            snprintf(buf, sizeof buf, "Day %d  %02d:%02d   %s   %s", env_day(&G.env) + 1, (int)h, (int)((h - (int)h) * 60),
+                     env_weather_name(&G.env, a->x, a->z), s->name);
+            if (gfx_text_width(14, buf) > room) /* not enough room: leave out the plane's name */
+                snprintf(buf, sizeof buf, "Day %d  %02d:%02d   %s", env_day(&G.env) + 1, (int)h, (int)((h - (int)h) * 60),
+                         env_weather_name(&G.env, a->x, a->z));
+            gfx_text(22, 36, 14, C_DIM, buf);
+            gfx_text_r(546, 36, 14, G.money < 0 ? C_BAD : C_GOOD, b1);
+        }
     }
 
-    /* right: engine, fuel, flaps, gear */
-    float rx = SCREEN_W - 200;
-    gfx_panel(rx, 10, 190, 104);
-    bar(rx + 12, 20, 16, 84, a->throttle, C_ACC);
-    gfx_text(rx + 8, 104 - 102, 1, C_DIM, "");
-    float ff = a->fuel / s->fuel_max;
-    bar(rx + 36, 20, 16, 84, ff, ff < 0.1f ? C_BAD : ff < 0.25f ? C_WARN : C_GOOD);
-    snprintf(buf, sizeof buf, "POWER %d%%", (int)(a->throttle * 100));
-    gfx_text(rx + 62, 18, 15, C_TEXT, buf);
-    snprintf(buf, sizeof buf, "FUEL %d%%", (int)(ff * 100));
-    gfx_text(rx + 62, 36, 15, ff < 0.1f ? C_BAD : C_TEXT, buf);
-    snprintf(buf, sizeof buf, "~%d km", (int)ac_range_km(a));
-    gfx_text(rx + 62, 54, 15, C_DIM, buf);
-    snprintf(buf, sizeof buf, "FLAPS %d", a->flaps);
-    gfx_text(rx + 62, 72, 15, a->flaps ? C_WARN : C_DIM, buf);
-    const char *gear = !s->retract ? "GEAR FIXED" : a->gear > 0.99f ? "GEAR DOWN" : a->gear < 0.01f ? "GEAR UP" : "GEAR ...";
-    gfx_text(rx + 62, 90, 15, a->gear > 0.99f ? C_GOOD : C_WARN, gear);
-    if (a->brakes && a->on_ground) gfx_text(rx - 70, 20, 16, C_WARN, "BRAKES");
+    /* outside the cockpit the instruments are on screen */
+    if (!cockpit && level < 2) {
+        gfx_panel(10, 66, 256, level == 0 ? 104 : 58);
+        fmt_speed(b1, sizeof b1, a->ias);
+        snprintf(buf, sizeof buf, "SPEED  %s", b1);
+        gfx_text(22, 72, 20, a->ias < a->vs_stall * 1.1f && !a->on_ground ? C_BAD : C_TEXT, buf);
+        fmt_alt(b2, sizeof b2, (float)a->y);
+        snprintf(buf, sizeof buf, "HEIGHT %s", b2);
+        gfx_text(22, 96, 20, C_TEXT, buf);
+        if (level == 0) {
+            fmt_vs(b3, sizeof b3, a->vs);
+            snprintf(buf, sizeof buf, "CLIMB %s  HDG %03d", b3, ((int)lroundf(a->heading * 57.29578f) + 360) % 360);
+            gfx_text(22, 122, 15, C_DIM, buf);
+            fmt_alt(b2, sizeof b2, a->agl > 0 ? a->agl : 0);
+            snprintf(buf, sizeof buf, "ABOVE GROUND %s", b2);
+            gfx_text(22, 140, 15, C_DIM, buf);
+        }
+        float rx = SCREEN_W - 200;
+        gfx_panel(rx, 52, 190, 104);
+        bar(rx + 12, 62, 16, 84, a->throttle, C_ACC);
+        float ff = a->fuel / s->fuel_max;
+        bar(rx + 36, 62, 16, 84, ff, ff < 0.1f ? C_BAD : ff < 0.25f ? C_WARN : C_GOOD);
+        snprintf(buf, sizeof buf, "POWER %d%%", (int)(a->throttle * 100));
+        gfx_text(rx + 62, 60, 15, C_TEXT, buf);
+        snprintf(buf, sizeof buf, "FUEL %d%%", (int)(ff * 100));
+        gfx_text(rx + 62, 78, 15, ff < 0.1f ? C_BAD : C_TEXT, buf);
+        snprintf(buf, sizeof buf, "RANGE %d km", (int)ac_range_km(a));
+        {
+            float sz = 15, w = gfx_text_width(sz, buf);
+            if (w > 122) sz *= 122 / w;
+            gfx_text(rx + 62, 96, sz, C_DIM, buf);
+        }
+        snprintf(buf, sizeof buf, "FLAPS %d", a->flaps);
+        gfx_text(rx + 62, 114, 15, a->flaps ? C_WARN : C_DIM, buf);
+        const char *gear = !s->retract ? "GEAR FIXED" : a->gear > 0.99f ? "GEAR DOWN" : a->gear < 0.01f ? "GEAR UP" : "GEAR ...";
+        gfx_text(rx + 62, 132, 15, a->gear > 0.99f ? C_GOOD : C_WARN, gear);
+        if (a->park_brake) gfx_text_r(rx - 10, 62, 16, C_WARN, "PARK BRAKE");
+        else if (G.ctl.brakes && a->on_ground) gfx_text_r(rx - 10, 62, 16, C_WARN, "BRAKES");
+    } else if (cockpit && level < 2 && a->park_brake) {
+        gfx_text_r(SCREEN_W - 12, 52, 16, C_WARN, "PARK BRAKE");
+    }
 
-    /* top middle: autopilot, time, clock, weather */
-    gfx_panel(250, 10, 460, minimal ? 30 : 52);
-    if (a->ap_on) {
-        fmt_alt(b2, sizeof b2, a->ap_alt);
-        fmt_speed(b1, sizeof b1, a->ap_spd);
-        snprintf(buf, sizeof buf, "AUTOPILOT  %s  %s", b2, b1);
-        gfx_text(262, 16, 16, C_GOOD, buf);
-    } else {
-        gfx_text(262, 16, 16, C_DIM, "AUTOPILOT off  (triangle)");
-    }
-    if (G.tc_idx > 0) {
-        snprintf(buf, sizeof buf, "TIME x%d", (int)game_tc());
-        gfx_text_r(698, 16, 16, C_WARN, buf);
-    }
-    if (!minimal) {
-        float h = env_hour(&G.env);
-        snprintf(buf, sizeof buf, "Day %d  %02d:%02d   %s   %s", env_day(&G.env) + 1, (int)h, (int)((h - (int)h) * 60),
-                 env_weather_name(&G.env, a->x), s->name);
-        gfx_text(262, 37, 14, C_DIM, buf);
+    /* the cockpit control under the finger, or the camera's name */
+    const char *lab = cockpit ? cockpit_label(a) : NULL;
+    if (lab) prompt_box(lab);
+    else if (G.cam_msg_t > 0) {
+        snprintf(buf, sizeof buf, "Camera: %s", game_cam_name(G.cam));
+        prompt_box(buf);
     }
 
     /* warnings */
     float blink = fmodf(G.time_real, 0.6f) < 0.35f;
-    if (a->stall && blink) gfx_text_c(SCREEN_W / 2, 100, 34, C_BAD, "STALL - NOSE DOWN");
-    else if (!a->on_ground && a->vy < -4 && a->agl + a->vy * 6 < 0 && blink && !(a->gear > 0.9f && a->vy > -s->crash_vs && a->ias < s->vr * 1.6f))
-        gfx_text_c(SCREEN_W / 2, 100, 34, C_BAD, "PULL UP");
-    else if (!a->engine_on && !a->on_ground && blink) gfx_text_c(SCREEN_W / 2, 100, 30, C_BAD, "NO ENGINE - GLIDE");
+    if (a->stall && blink) gfx_text_c(SCREEN_W / 2, 170, 34, C_BAD, "STALL - NOSE DOWN");
+    else if (!a->on_ground && a->vs < -4 && a->agl + a->vs * 6 < 0 && blink && !(a->gear > 0.9f && a->vs > -s->crash_vs && a->ias < s->vr * 1.6f))
+        gfx_text_c(SCREEN_W / 2, 170, 34, C_BAD, "PULL UP");
+    else if (!a->engine_on && !a->on_ground && blink) gfx_text_c(SCREEN_W / 2, 170, 30, C_BAD, "NO ENGINE - GLIDE");
 
-    /* bottom: job, nearest airport, money, buttons */
-    if (!minimal) {
+    /* bottom: job and nearest airport (not over the cockpit panel) */
+    if (!cockpit && level == 0) {
         draw_job_line(SCREEN_H - 94);
         Airport ap;
-        if (airport_nearest(a->x, 40, &ap)) {
-            char d[32];
-            fmt_dist(d, sizeof d, ap.x - a->x);
-            double dx = ap.x - a->x;
-            int here = fabs(dx) < ap.len / 2 + 500;
-            snprintf(buf, sizeof buf, "%s %s %s %s  %s", here ? "AT" : dx < 0 ? "<<" : ">>", ap.code, ap.name, here ? "" : d,
-                     airport_size_name(ap.size));
-            gfx_panel(10, SCREEN_H - 48, 520, 38);
+        if (airport_nearest(a->x, a->z, 2, &ap)) {
+            char d[32], b[8];
+            double dist = world_dist(a->x, a->z, ap.x, ap.z);
+            fmt_dist(d, sizeof d, dist);
+            fmt_bearing(b, sizeof b, a->x, a->z, ap.x, ap.z);
+            int here = dist < ap.len / 2 + 500;
+            if (here) snprintf(buf, sizeof buf, "AT %s %s  %s", ap.code, ap.name, airport_size_name(ap.size));
+            else snprintf(buf, sizeof buf, "%s %s  %s %s  %s", ap.code, ap.name, b, d, airport_size_name(ap.size));
+            gfx_panel(10, SCREEN_H - 48, 540, 38);
             gfx_text(22, SCREEN_H - 38, 16, here ? C_GOOD : C_TEXT, buf);
         }
     }
-    draw_money();
-    draw_buttons(game_can_walk());
-    if (G.set.show_fps) { snprintf(buf, sizeof buf, "%d fps", (int)(G.fps + 0.5f)); gfx_text(SCREEN_W - 70, 120, 14, C_DIM, buf); }
+    int on[NUM_HUD_BTN] = {1, a->ap_on && !a->on_ground, game_can_walk(), 1, 1};
+    draw_buttons(on, NULL);
+    if (G.set.show_fps) { snprintf(buf, sizeof buf, "%d fps", (int)(G.fps + 0.5f)); gfx_text_r(SCREEN_W - 12, 164, 14, C_DIM, buf); }
 }
 
 static void hud_walk(void)
 {
     char buf[96];
     Airport ap;
-    if (airport_at(G.walk_x, &ap)) {
-        gfx_panel(10, 10, 420, 52);
-        gfx_text(22, 16, 20, C_TEXT, ap.name);
+    draw_rain(G.walk_x, G.walk_z, 0, 0);
+    if (airport_at(G.walk_x, G.walk_z, &ap)) {
+        gfx_panel(10, 8, 420, 52);
+        gfx_text(22, 14, 20, C_TEXT, ap.name);
         snprintf(buf, sizeof buf, "%s  %s  fuel $%.2f/kg", ap.code, airport_size_name(ap.size), fuel_price(&ap));
-        gfx_text(22, 40, 15, C_DIM, buf);
+        gfx_text(22, 38, 15, C_DIM, buf);
     }
     float h = env_hour(&G.env);
-    snprintf(buf, sizeof buf, "Day %d  %02d:%02d  %s", env_day(&G.env) + 1, (int)h, (int)((h - (int)h) * 60), env_weather_name(&G.env, G.walk_x));
-    gfx_panel(SCREEN_W - 330, 10, 320, 30);
-    gfx_text(SCREEN_W - 318, 16, 15, C_DIM, buf);
-    if (G.walk_prompt[0]) {
-        float w = gfx_text_width(22, G.walk_prompt) + 40;
-        gfx_rect(SCREEN_W / 2 - w / 2, 92, w, 38, RGBA(8, 14, 24, 200));
-        gfx_text_c(SCREEN_W / 2, 100, 22, C_ACC, G.walk_prompt);
-    }
-    gfx_text(14, SCREEN_H - 136, 14, RGBA(255, 255, 255, 170), "Move: left stick   Run: hold R   Jump: circle   Use: X");
+    snprintf(buf, sizeof buf, "Day %d  %02d:%02d  %s", env_day(&G.env) + 1, (int)h, (int)((h - (int)h) * 60), env_weather_name(&G.env, G.walk_x, G.walk_z));
+    gfx_panel(SCREEN_W - 330, 52, 320, 30);
+    gfx_text(SCREEN_W - 318, 58, 15, C_DIM, buf);
+    prompt_box(G.walk_prompt);
+    gfx_text(14, SCREEN_H - 136, 14, RGBA(255, 255, 255, 170), "Move: left stick   Look: right stick   Run: hold R   Jump: circle   Use: X");
     draw_job_line(SCREEN_H - 94);
-    draw_money();
-    draw_buttons(0);
+    money_text(buf, sizeof buf);
+    gfx_panel(10, SCREEN_H - 48, 300, 38);
+    gfx_text(22, SCREEN_H - 38, 16, G.money < 0 ? C_BAD : C_GOOD, buf);
+    int on[NUM_HUD_BTN] = {0, 0, G.walk_target == 1, 1, 1};
+    draw_buttons(on, "PLANE");
 }
 
 static void hud_cabin(void)
 {
     const Aircraft *a = &G.ac;
     char b1[32], b2[32], buf[96];
-    gfx_panel(10, 10, 420, 52);
+    gfx_panel(10, 8, 548, 52);
     fmt_alt(b2, sizeof b2, (float)a->y);
     fmt_speed(b1, sizeof b1, a->ias);
     snprintf(buf, sizeof buf, "%s  %s   %s", b2, b1, a->ap_on ? "AUTOPILOT ON" : "AUTOPILOT OFF!");
-    gfx_text(22, 16, 18, a->ap_on ? C_TEXT : C_BAD, buf);
-    snprintf(buf, sizeof buf, "Fuel %d%%   %s%s", (int)(a->fuel / PLANES[a->type].fuel_max * 100), env_weather_name(&G.env, a->x),
+    gfx_text(22, 14, 18, a->ap_on ? C_TEXT : C_BAD, buf);
+    snprintf(buf, sizeof buf, "Fuel %d%%   %s%s", (int)(a->fuel / PLANES[a->type].fuel_max * 100), env_weather_name(&G.env, a->x, a->z),
              G.tc_idx ? "" : "   SELECT: speed up time");
-    gfx_text(22, 40, 15, C_DIM, buf);
-    if (G.tc_idx > 0) { snprintf(buf, sizeof buf, "TIME x%d", (int)game_tc()); gfx_text(330, 40, 15, C_WARN, buf); }
-    if (G.walk_prompt[0]) {
-        float w = gfx_text_width(22, G.walk_prompt) + 40;
-        gfx_rect(SCREEN_W / 2 - w / 2, 92, w, 38, RGBA(8, 14, 24, 200));
-        gfx_text_c(SCREEN_W / 2, 100, 22, C_ACC, G.walk_prompt);
-    }
-    draw_job_line(SCREEN_H - 94);
-    draw_money();
-    draw_buttons(0);
+    gfx_text(22, 38, 15, C_DIM, buf);
+    if (G.tc_idx > 0) { snprintf(buf, sizeof buf, "TIME x%d", (int)game_tc()); gfx_text_r(546, 38, 15, C_WARN, buf); }
+    prompt_box(G.walk_prompt);
+    draw_job_line(SCREEN_H - 50);
+    int on[NUM_HUD_BTN] = {0, a->ap_on, 1, 1, 1};
+    draw_buttons(on, "SEAT");
 }
 
 void ui_hud(void)
@@ -290,7 +361,7 @@ void ui_hud(void)
     case M_CABIN: hud_cabin(); break;
     default: break;
     }
-    if (G.mode == M_FLY || G.mode == M_WALK || G.mode == M_CABIN) draw_toasts(150, 34);
+    if (G.mode == M_FLY || G.mode == M_WALK || G.mode == M_CABIN) draw_toasts(SCREEN_H - 134, -32);
 }
 
 /* ------------------------------------------------------------------ menus */
@@ -362,7 +433,7 @@ static void title_draw(void)
 {
     gfx_rect_vgrad(0, 0, SCREEN_W, 170, RGBA(0, 0, 0, 150), RGBA(0, 0, 0, 0));
     gfx_text_c(SCREEN_W / 2, 40, 64, RGB(255, 255, 255), "FS2D");
-    gfx_text_c(SCREEN_W / 2, 112, 22, RGB(200, 230, 255), "OPEN SKIES  -  a side-on flight simulator");
+    gfx_text_c(SCREEN_W / 2, 112, 22, RGB(200, 230, 255), "OPEN SKIES  -  a 3D flight simulator");
     Item it[6];
     int n = title_items(it);
     gfx_panel(SCREEN_W / 2 - 160, 300, 320, n * 44 + 20);
@@ -443,16 +514,10 @@ static void pause_input(const Input *in)
     case P_FUEL: G.mode = M_FUEL; G.fuel_choice = 3; break;
     case P_HANGAR: G.mode = M_HANGAR; G.cursor2 = G.ac.type; break;
     case P_WALK:
-        if (G.back_mode == M_WALK || G.back_mode == M_CABIN) { G.mode = M_FLY; }
-        else {
-            const PlaneSpec *s = &PLANES[G.ac.type];
-            if (G.ac.on_ground) {
-                G.mode = M_WALK; G.walk_x = G.ac.x - G.ac.dir * s->length * 0.1f; G.walk_face = -G.ac.dir;
-                G.walk_jump = 0; G.walk_vy = 0; G.ac.throttle = 0;
-            } else { G.mode = M_CABIN; G.cabin_x = plane_cockpit_x(s) - 0.9f; }
-        }
+        if (G.back_mode == M_WALK || G.back_mode == M_CABIN) game_back_to_cockpit();
+        else game_start_walk();
         break;
-    case P_MAP: G.mode = M_MAP; G.map_center = G.ac.x; break;
+    case P_MAP: here_pos(&G.map_cx, &G.map_cz); G.mode = M_MAP; break;
     case P_SETTINGS: settings_from = M_PAUSE; G.mode = M_SETTINGS; G.cursor2 = 0; break;
     case P_HELP: help_from = M_PAUSE; G.mode = M_HELP; break;
     case P_SAVE: game_save(); toast(C_GOOD, "Game saved"); G.mode = G.back_mode; break;
@@ -493,7 +558,9 @@ static void jobs_draw(void)
         else snprintf(load, sizeof load, "%d kg %s", (int)j->cargo_kg, j->kind == JOB_MAIL ? "of mail" : "of cargo");
         fmt_dist(d, sizeof d, j->dist_km * 1000.0);
         fmt_money(m, sizeof m, j->reward);
-        snprintf(buf, sizeof buf, "%s %s  %s %s  (%s)", j->to_x < G.ac.x ? "<<" : ">>", j->to_code, j->to_name, d, load);
+        char brg[8];
+        fmt_bearing(brg, sizeof brg, G.ac.x, G.ac.z, j->to_x, j->to_z);
+        snprintf(buf, sizeof buf, "%s  %s   %s %s  (%s)", j->to_code, j->to_name, brg, d, load);
         gfx_text(62, ry + 4, 18, C_TEXT, buf);
         int ok = job_check(j, G.ac.type, why, sizeof why);
         snprintf(buf, sizeof buf, "Pays %s  +%d pts   Suits: %s", m, j->points, PLANES[j->plane_tier].name);
@@ -564,6 +631,18 @@ static void fuel_input(const Input *in)
 
 /* ---- hangar ---- */
 
+/* a little plane seen from above, sized by its length and wingspan */
+static void plane_icon(const PlaneSpec *s, float cx, float cy, int have)
+{
+    float k = 52.0f / 70.0f;
+    float L = fminf(s->length * k, 54), W = fminf(s->length * 1.05f * k, 60);
+    float wy = cy - (s->wing_x) * L;
+    u32 c = have ? RGB(225, 232, 240) : RGBA(150, 160, 170, 110);
+    gfx_ellipse(cx, cy, fmaxf(L * 0.07f, 2.5f), L * 0.5f, 0, c);
+    gfx_quad(cx - W / 2, wy + 3, cx + W / 2, wy + 3, cx + L * 0.08f, wy - L * 0.12f, cx - L * 0.08f, wy - L * 0.12f, c);
+    gfx_quad(cx - L * 0.2f, cy + L * 0.47f, cx + L * 0.2f, cy + L * 0.47f, cx + 2, cy + L * 0.36f, cx - 2, cy + L * 0.36f, c);
+}
+
 static void hangar_draw(void)
 {
     menu_box(30, 20, SCREEN_W - 60, SCREEN_H - 40, "Hangar");
@@ -575,10 +654,7 @@ static void hangar_draw(void)
         float y = 70 + i * 62;
         if (i == G.cursor2) gfx_rect(40, y - 2, SCREEN_W - 80, 58, RGBA(80, 160, 230, 100));
         int have = (G.unlocked >> i) & 1;
-        /* little side view */
-        PlaneXf xf = {110, y + 30, 120.0f / s->length * 0.55f, 0, 1};
-        PlaneLook look = {1, 0, 0, 0, 0, 0, have ? 1.0f : 0.25f, 0, 0};
-        plane_draw(s, &xf, &look);
+        plane_icon(s, 110, y + 28, have);
         snprintf(buf, sizeof buf, "%s%s", s->name, i == G.ac.type ? "  (flying now)" : "");
         gfx_text(190, y + 1, 19, have ? C_TEXT : C_DIM, buf);
         gfx_text(190, y + 23, 13, have ? C_ACC : C_DIM, s->role);
@@ -605,118 +681,223 @@ static void hangar_input(const Input *in)
 
 /* ---- map ---- */
 
-static const double MAP_SPAN[4] = {120000, 600000, 2500000, 10000000};
+/* the map is a picture seen from above, north up. MAP_SPAN is how wide it is */
+static const double MAP_SPAN[5] = {40000, 160000, 600000, 2400000, 8000000};
+#define MAP_W 240
+#define MAP_H 136
+
+typedef struct { double x, z; char code[5]; int size; int64_t cell; } MapAirport;
+static MapAirport g_map_ap[300];
+static int g_map_nap;
+static double g_ap_cx = 1e30, g_ap_cz, g_map_key_cx = 1e30, g_map_key_cz;
+static int g_ap_zoom = -1, g_map_key_zoom = -1, g_map_row;
+static uint32_t g_map_seed;
+static px16 g_map_lo[MAP_W * MAP_H];
+static px16 g_map_pix[R3D_W * R3D_H];
+
+int ui_wants_map(void) { return G.mode == M_MAP; }
+
+static void map_to_screen(double x, double z, float *sx, float *sy)
+{
+    double span = MAP_SPAN[G.map_zoom];
+    *sx = (float)(SCREEN_W / 2 + (x - G.map_cx) / span * SCREEN_W);
+    *sy = (float)(SCREEN_H / 2 - (z - G.map_cz) / span * SCREEN_W);
+}
+
+static px16 map_colour(double h, double hx, double hz)
+{
+    if (h <= 0) {
+        float d = (float)fmin(-h / 3000.0, 1.0);
+        return PX16(30 - d * 15, 90 - d * 50, 160 - d * 60);
+    }
+    /* light from the north west */
+    float shade = (float)(1.0 + fmax(-0.4, fmin(0.4, (hz - hx) * 0.004)));
+    int r, g, b;
+    if (h > 2600) { r = 235; g = 235; b = 240; }
+    else if (h > 1400) { r = 140; g = 120; b = 95; }
+    else if (h > 500) { r = 105; g = 140; b = 70; }
+    else if (h > 25) { r = 80; g = 150; b = 70; }
+    else { r = 200; g = 190; b = 140; }
+    r = (int)fminf(255, r * shade); g = (int)fminf(255, g * shade); b = (int)fminf(255, b * shade);
+    return PX16(r, g, b);
+}
+
+/* make the airport list again when the map has moved a lot */
+static void map_airports(void)
+{
+    double span = MAP_SPAN[G.map_zoom];
+    if (g_ap_zoom == G.map_zoom && fabs(g_ap_cx - G.map_cx) < span * 0.15 && fabs(g_ap_cz - G.map_cz) < span * 0.15) return;
+    g_ap_zoom = G.map_zoom; g_ap_cx = G.map_cx; g_ap_cz = G.map_cz;
+    g_map_nap = 0;
+    if (G.map_zoom > 2) return;     /* too many to show */
+    double hw = span * 0.65, hh = span * 0.4;
+    int32_t cx0, cz0, cx1, cz1;
+    world_cell_of(G.map_cx - hw, G.map_cz - hh, &cx0, &cz0);
+    world_cell_of(G.map_cx + hw, G.map_cz + hh, &cx1, &cz1);
+    for (int32_t cz = cz0; cz <= cz1; cz++)
+        for (int32_t cx = cx0; cx <= cx1; cx++) {
+            Airport ap;
+            if (g_map_nap >= 300) return;
+            if (!airport_in_cell(cx, cz, &ap)) continue;
+            if (G.map_zoom == 2 && ap.size == AP_STRIP) continue;
+            MapAirport *m = &g_map_ap[g_map_nap++];
+            m->x = ap.x; m->z = ap.z; m->size = ap.size; m->cell = ap.cell;
+            memcpy(m->code, ap.code, 5);
+        }
+}
+
+/* draw the map picture: a few rows each frame, so moving the map stays smooth */
+void ui_map_image(void)
+{
+    if (G.map_cx != g_map_key_cx || G.map_cz != g_map_key_cz || G.map_zoom != g_map_key_zoom || g_map_seed != world_seed()) {
+        if (G.map_zoom != g_map_key_zoom || g_map_seed != world_seed()) memset(g_map_lo, 0, sizeof g_map_lo);
+        g_map_key_cx = G.map_cx; g_map_key_cz = G.map_cz; g_map_key_zoom = G.map_zoom; g_map_seed = world_seed();
+        g_map_row = 0;
+    }
+    double span = MAP_SPAN[G.map_zoom];
+    double step = span / MAP_W;
+    for (int n = 0; n < 34 && g_map_row < MAP_H; n++, g_map_row++) {
+        /* rows in an order that fills the picture evenly */
+        int y = (g_map_row * 37) % MAP_H;
+        double z = G.map_cz - (y + 0.5 - MAP_H / 2.0) * step;
+        double prev = world_height(G.map_cx - (MAP_W / 2.0 + 0.5) * step, z);
+        for (int x = 0; x < MAP_W; x++) {
+            double wx = G.map_cx + (x + 0.5 - MAP_W / 2.0) * step;
+            double h = world_height(wx, z);
+            double hn = world_height(wx, z + step * 0.5);
+            g_map_lo[y * MAP_W + x] = map_colour(h, h - prev, h - hn);
+            prev = h;
+        }
+    }
+    for (int y = 0; y < R3D_H; y++) {
+        const px16 *src = g_map_lo + (y * MAP_H / R3D_H) * MAP_W;
+        px16 *dst = g_map_pix + y * R3D_W;
+        for (int x = 0; x < R3D_W; x++) dst[x] = src[x >> 1] ? src[x >> 1] : PX16(20, 30, 45);
+    }
+    gfx_image(g_map_pix, R3D_W, R3D_H);
+}
 
 static void map_draw(void)
 {
-    menu_box(20, 20, SCREEN_W - 40, SCREEN_H - 40, "World map");
+    char buf[128];
+    map_airports();
     double span = MAP_SPAN[G.map_zoom];
-    double left = G.map_center - span / 2;
-    float x0 = 40, x1 = SCREEN_W - 40, base = 330;
-    float w = x1 - x0;
-    char buf[96];
-    snprintf(buf, sizeof buf, "showing %d km", (int)(span / 1000));
-    gfx_text_r(SCREEN_W - 40, 29, 16, C_DIM, buf);
-    gfx_rect(x0, 70, w, 300, RGBA(20, 50, 90, 200));
-    for (float px = x0; px < x1; px += 3) {
-        double wx = left + (px - x0) / w * span;
-        double h = world_height(wx);
-        if (h > 0) {
-            float hh = (float)(h / 3500.0 * 120.0) + 4;
-            u32 c = h > 2500 ? RGB(230, 230, 235) : h > 1200 ? RGB(140, 120, 95) : RGB(80, 150, 70);
-            gfx_rect(px, base - hh, 3, hh, c);
-        } else {
-            float d = (float)(-h / 3000.0 * 40.0);
-            gfx_rect(px, base, 3, d + 2, RGB(25, 70, 130));
+    for (int i = 0; i < g_map_nap; i++) {
+        const MapAirport *m = &g_map_ap[i];
+        float px, py;
+        map_to_screen(m->x, m->z, &px, &py);
+        if (px < -20 || px > SCREEN_W + 20 || py < -20 || py > SCREEN_H + 20) continue;
+        u32 col = m->size == AP_INTERNATIONAL ? RGB(255, 120, 220) : m->size == AP_REGIONAL ? RGB(255, 220, 90) : RGB(235, 235, 235);
+        float r = 3.0f + m->size * 1.5f;
+        gfx_rect(px - r, py - r, r * 2, r * 2, RGB(20, 20, 30));
+        gfx_rect(px - r + 1.5f, py - r + 1.5f, r * 2 - 3, r * 2 - 3, col);
+        if (G.map_zoom <= 1 || m->size >= AP_REGIONAL) gfx_text_c(px, py + r + 2, 12, col, m->code);
+    }
+    /* the job's destination, even when far away */
+    if (G.job.active) {
+        float px, py;
+        map_to_screen(G.job.to_x, G.job.to_z, &px, &py);
+        float cx = fmaxf(30, fminf(SCREEN_W - 30, px)), cy = fmaxf(60, fminf(SCREEN_H - 70, py));
+        gfx_ring(cx, cy, 11, 3, C_GOOD);
+        gfx_text_c(cx, cy - 30, 14, C_GOOD, G.job.to_code);
+        float ax, ay;
+        map_to_screen(G.ac.x, G.ac.z, &ax, &ay);
+        gfx_line(ax, ay, px, py, 2, RGBA(140, 240, 160, 120));
+    }
+    /* you: an arrow pointing the way you face */
+    {
+        double hx, hz;
+        here_pos(&hx, &hz);
+        float px, py;
+        map_to_screen(hx, hz, &px, &py);
+        float h = G.mode == M_MAP && G.back_mode == M_WALK ? G.walk_yaw : G.ac.heading;
+        float s = sinf(h), c = cosf(h);
+        float tx = px + s * 14, ty = py - c * 14;
+        gfx_tri(tx, ty, px - c * 8 - s * 8, py - s * 8 + c * 8, px + c * 8 - s * 8, py + s * 8 + c * 8, RGB(20, 20, 30));
+        gfx_tri(px + s * 11, py - c * 11, px - c * 6 - s * 6, py - s * 6 + c * 6, px + c * 6 - s * 6, py + s * 6 + c * 6, RGB(120, 220, 255));
+    }
+    /* title and help */
+    gfx_rect(0, 0, SCREEN_W, 44, RGBA(8, 14, 24, 200));
+    gfx_text(16, 11, 22, C_TEXT, "World map");
+    snprintf(buf, sizeof buf, "%d km across   north is up", (int)(span / 1000));
+    gfx_text_r(SCREEN_W - 16, 14, 16, C_DIM, buf);
+    gfx_rect(0, SCREEN_H - 66, SCREEN_W, 66, RGBA(8, 14, 24, 200));
+    float ly = SCREEN_H - 58;
+    {   /* legend, laid out by the real width of each word */
+        static const char *names[3] = {"grass strip", "regional", "international"};
+        static const unsigned cols[3] = {RGB(235, 235, 235), RGB(255, 220, 90), RGB(255, 120, 220)};
+        float lx = 20;
+        for (int i = 0; i < 3; i++) {
+            gfx_rect(lx, ly + 3, 10, 10, cols[i]);
+            gfx_text(lx + 16, ly, 14, C_DIM, names[i]);
+            lx += 16 + gfx_text_width(14, names[i]) + 22;
         }
+        gfx_ring(lx + 7, ly + 8, 7, 2, C_GOOD); gfx_text(lx + 20, ly, 14, C_DIM, "your job");
     }
-    gfx_rect(x0, base, w, 1, RGBA(255, 255, 255, 60));
-    int64_t c0 = world_cell(left), c1 = world_cell(left + span);
-    int stride = (int)((c1 - c0) / 300) + 1;
-    for (int64_t c = c0; c <= c1; c += stride) {
-        Airport ap;
-        if (!airport_in_cell(c, &ap)) continue;
-        float px = (float)(x0 + (ap.x - left) / span * w);
-        float hh = (float)(ap.elev / 3500.0 * 120.0) + 4;
-        u32 col = ap.size == AP_INTERNATIONAL ? RGB(255, 120, 220) : ap.size == AP_REGIONAL ? RGB(255, 220, 90) : RGB(220, 220, 220);
-        int big = ap.size + 2;
-        gfx_rect(px - big / 2.0f, base - hh - 14, (float)big, 12, col);
-        if (span <= 600000 || (span <= 2500000 && ap.size == AP_INTERNATIONAL)) {
-            gfx_text_c(px, base - hh - 32 - (int)(c & 1) * 16, 12, col, ap.code);
-        }
-        if (G.job.active && ap.cell == G.job.to_cell) gfx_ring(px, base - hh - 8, 10, 3, C_GOOD);
-    }
-    if (G.job.active && (G.job.to_x < left || G.job.to_x > left + span)) {
-        gfx_text(G.job.to_x < left ? x0 + 6 : x1 - 150, 80, 15, C_GOOD, G.job.to_x < left ? "<< destination" : "destination >>");
-    }
-    float ppx = (float)(x0 + (G.ac.x - left) / span * w);
-    if (ppx >= x0 && ppx <= x1) {
-        float py = 100;
-        gfx_tri(ppx - 8, py, ppx + 8, py, ppx, py + 14, RGB(120, 220, 255));
-        gfx_line(ppx, py + 14, ppx, base, 1, RGBA(120, 220, 255, 120));
-        gfx_text_c(ppx, py - 18, 14, RGB(120, 220, 255), "YOU");
-    }
-    float ly = 390;
-    gfx_rect(50, ly, 10, 10, RGB(220, 220, 220)); gfx_text(66, ly - 3, 14, C_DIM, "grass strip");
-    gfx_rect(200, ly, 10, 10, RGB(255, 220, 90)); gfx_text(216, ly - 3, 14, C_DIM, "regional");
-    gfx_rect(340, ly, 10, 10, RGB(255, 120, 220)); gfx_text(356, ly - 3, 14, C_DIM, "international (big jets)");
-    gfx_ring(660, ly + 5, 7, 2, C_GOOD); gfx_text(674, ly - 3, 14, C_DIM, "your job");
-    Airport near;
-    if (airport_nearest(G.ac.x, 40, &near)) {
-        char d[32];
-        fmt_dist(d, sizeof d, near.x - G.ac.x);
-        snprintf(buf, sizeof buf, "Nearest airport: %s %s, %s %s", near.code, near.name, d, near.x < G.ac.x ? "left" : "right");
-        gfx_text(50, 420, 16, C_TEXT, buf);
-    }
-    snprintf(buf, sizeof buf, "Your %s: about %d km of fuel left", PLANES[G.ac.type].name, (int)ac_range_km(&G.ac));
-    gfx_text(50, 444, 16, C_TEXT, buf);
-    gfx_text_c(SCREEN_W / 2, SCREEN_H - 48, 15, C_DIM, "left/right: scroll   up/down: zoom   O: back");
+    snprintf(buf, sizeof buf, "%s: about %d km of fuel left", PLANES[G.ac.type].name, (int)ac_range_km(&G.ac));
+    gfx_text_r(SCREEN_W - 20, ly, 14, C_TEXT, buf);
+    gfx_text_c(SCREEN_W / 2, SCREEN_H - 30, 15, C_DIM, "Left stick or drag: move   up/down or L/R: zoom   Triangle: centre   O: back");
 }
 
 static void map_input(const Input *in)
 {
+    static int dragging;
+    static float lx, ly;
     double span = MAP_SPAN[G.map_zoom];
-    float mv = in->lx;
-    if (fabsf(mv) < 0.2f) mv = 0;
-    if (in->held & BTN_LEFT) mv = -1;
-    if (in->held & BTN_RIGHT) mv = 1;
-    G.map_center += mv * span * 0.5 / 60.0;
-    if ((in->pressed & BTN_UP) && G.map_zoom > 0) G.map_zoom--;
-    if ((in->pressed & BTN_DOWN) && G.map_zoom < 3) G.map_zoom++;
-    if (in->pressed & BTN_TRIANGLE) G.map_center = G.ac.x;
+    float mx = fabsf(in->lx) < 0.2f ? 0 : in->lx, mz = fabsf(in->ly) < 0.2f ? 0 : -in->ly;
+    if (in->held & BTN_LEFT) mx = -1;
+    if (in->held & BTN_RIGHT) mx = 1;
+    G.map_cx += mx * span * 0.4 / 60.0;
+    G.map_cz += mz * span * 0.4 / 60.0;
+    if (in->touching) {
+        if (dragging && in->ty > 44 && in->ty < SCREEN_H - 66) {
+            G.map_cx -= (in->tx - lx) / SCREEN_W * span;
+            G.map_cz += (in->ty - ly) / SCREEN_W * span;
+        }
+        dragging = 1; lx = in->tx; ly = in->ty;
+    } else dragging = 0;
+    if ((in->pressed & (BTN_UP | BTN_L)) && G.map_zoom > 0) G.map_zoom--;
+    if ((in->pressed & (BTN_DOWN | BTN_R)) && G.map_zoom < 4) G.map_zoom++;
+    if (in->pressed & BTN_TRIANGLE) here_pos(&G.map_cx, &G.map_cz);
     if (in->pressed & (BTN_CIRCLE | BTN_START)) {
-        if (G.back_mode == M_FLY || G.back_mode == M_WALK) { G.mode = G.back_mode; }
+        if (G.back_mode == M_FLY || G.back_mode == M_WALK || G.back_mode == M_CABIN) G.mode = G.back_mode;
         else G.mode = M_PAUSE;
     }
 }
 
 /* ---- settings ---- */
 
-#define NUM_SETTINGS 15
+#define NUM_SETTINGS 19
 
 static void setting_text(int i, char *name, char *val, int n)
 {
-    static const char *lmh[] = {"Low", "Medium", "High"};
+    static const char *nmf[] = {"Near", "Medium", "Far"};
+    static const char *osm[] = {"Off", "Some", "Many"};
     static const char *ofm[] = {"Off", "Few", "Many"};
     static const char *olh[] = {"Off", "Light", "Heavy"};
     static const char *onoff[] = {"Off", "On"};
     static const char *days[] = {"12 minutes", "24 minutes", "48 minutes", "96 minutes"};
+    static const char *huds[] = {"Full", "Minimal", "Off"};
     Settings *s = &G.set;
     switch (i) {
-    case 0: strcpy(name, "Terrain detail"); snprintf(val, n, "%s", lmh[s->terrain_detail]); break;
-    case 1: strcpy(name, "Clouds"); snprintf(val, n, "%s", ofm[s->clouds]); break;
-    case 2: strcpy(name, "Rain effect"); snprintf(val, n, "%s", olh[s->rain_fx]); break;
-    case 3: strcpy(name, "Stars at night"); snprintf(val, n, "%s", onoff[s->stars]); break;
-    case 4: strcpy(name, "City lights"); snprintf(val, n, "%s", onoff[s->city_lights]); break;
-    case 5: strcpy(name, "Trees and far hills"); snprintf(val, n, "%s", onoff[s->scenery]); break;
-    case 6: strcpy(name, "Weather"); snprintf(val, n, "%s", env_mode_name(s->weather)); break;
-    case 7: strcpy(name, "Length of a day"); snprintf(val, n, "%s", days[s->day_len]); break;
-    case 8: strcpy(name, "Units"); snprintf(val, n, "%s", s->units ? "km/h and metres" : "knots and feet"); break;
-    case 9: strcpy(name, "Pitch control"); snprintf(val, n, "%s", s->invert_pitch ? "Push up to climb" : "Pull back to climb"); break;
-    case 10: strcpy(name, "Instruments"); snprintf(val, n, "%s", s->hud ? "Minimal" : "Full"); break;
-    case 11: strcpy(name, "Show FPS"); snprintf(val, n, "%s", onoff[s->show_fps]); break;
-    case 12: strcpy(name, "Sound effects volume"); if (s->sound_vol) snprintf(val, n, "%d", s->sound_vol); else snprintf(val, n, "Off"); break;
-    case 13: strcpy(name, "Music volume"); if (s->music_vol) snprintf(val, n, "%d", s->music_vol); else snprintf(val, n, "Off"); break;
+    case 0: strcpy(name, "View distance"); snprintf(val, n, "%s", nmf[s->view_dist]); break;
+    case 1: strcpy(name, "Trees"); snprintf(val, n, "%s", osm[s->trees]); break;
+    case 2: strcpy(name, "Clouds"); snprintf(val, n, "%s", ofm[s->clouds]); break;
+    case 3: strcpy(name, "Rain on screen"); snprintf(val, n, "%s", olh[s->rain_fx]); break;
+    case 4: strcpy(name, "Stars at night"); snprintf(val, n, "%s", onoff[s->stars]); break;
+    case 5: strcpy(name, "Runway and town lights"); snprintf(val, n, "%s", onoff[s->lights]); break;
+    case 6: strcpy(name, "PS1 wobbly textures"); snprintf(val, n, "%s", onoff[s->wobble]); break;
+    case 7: strcpy(name, "PS1 shaky corners"); snprintf(val, n, "%s", onoff[s->jitter]); break;
+    case 8: strcpy(name, "Dithering"); snprintf(val, n, "%s", onoff[s->dither]); break;
+    case 9: strcpy(name, "Show FPS"); snprintf(val, n, "%s", onoff[s->show_fps]); break;
+    case 10: strcpy(name, "Weather"); snprintf(val, n, "%s", env_mode_name(s->weather)); break;
+    case 11: strcpy(name, "Length of a day"); snprintf(val, n, "%s", days[s->day_len]); break;
+    case 12: strcpy(name, "Units"); snprintf(val, n, "%s", s->units ? "km/h and metres" : "knots and feet"); break;
+    case 13: strcpy(name, "Pitch control"); snprintf(val, n, "%s", s->invert_pitch ? "Push up to climb" : "Pull back to climb"); break;
+    case 14: strcpy(name, "On-screen info"); snprintf(val, n, "%s", huds[s->hud]); break;
+    case 15: strcpy(name, "Cockpit view springs back"); snprintf(val, n, "%s", onoff[s->look_spring]); break;
+    case 16: strcpy(name, "Sound effects volume"); if (s->sound_vol) snprintf(val, n, "%d", s->sound_vol); else snprintf(val, n, "Off"); break;
+    case 17: strcpy(name, "Music volume"); if (s->music_vol) snprintf(val, n, "%d", s->music_vol); else snprintf(val, n, "Off"); break;
     default: strcpy(name, "Back"); val[0] = 0; break;
     }
 }
@@ -726,43 +907,50 @@ static void setting_change(int i, int d)
     Settings *s = &G.set;
     #define CYC(v, n) v = ((v) + d + (n)) % (n)
     switch (i) {
-    case 0: CYC(s->terrain_detail, 3); break;
-    case 1: CYC(s->clouds, 3); break;
-    case 2: CYC(s->rain_fx, 3); break;
-    case 3: CYC(s->stars, 2); break;
-    case 4: CYC(s->city_lights, 2); break;
-    case 5: CYC(s->scenery, 2); break;
-    case 6: CYC(s->weather, WX_COUNT); break;
-    case 7: CYC(s->day_len, 4); break;
-    case 8: CYC(s->units, 2); break;
-    case 9: CYC(s->invert_pitch, 2); break;
-    case 10: CYC(s->hud, 2); break;
-    case 11: CYC(s->show_fps, 2); break;
-    case 12: s->sound_vol += d; if (s->sound_vol < 0) s->sound_vol = 0; if (s->sound_vol > 10) s->sound_vol = 10; break;
-    case 13: s->music_vol += d; if (s->music_vol < 0) s->music_vol = 0; if (s->music_vol > 10) s->music_vol = 10; break;
+    case 0: CYC(s->view_dist, 3); break;
+    case 1: CYC(s->trees, 3); break;
+    case 2: CYC(s->clouds, 3); break;
+    case 3: CYC(s->rain_fx, 3); break;
+    case 4: CYC(s->stars, 2); break;
+    case 5: CYC(s->lights, 2); break;
+    case 6: CYC(s->wobble, 2); break;
+    case 7: CYC(s->jitter, 2); break;
+    case 8: CYC(s->dither, 2); break;
+    case 9: CYC(s->show_fps, 2); break;
+    case 10: CYC(s->weather, WX_COUNT); break;
+    case 11: CYC(s->day_len, 4); break;
+    case 12: CYC(s->units, 2); break;
+    case 13: CYC(s->invert_pitch, 2); break;
+    case 14: CYC(s->hud, 3); break;
+    case 15: CYC(s->look_spring, 2); break;
+    case 16: s->sound_vol += d; if (s->sound_vol < 0) s->sound_vol = 0; if (s->sound_vol > 10) s->sound_vol = 10; break;
+    case 17: s->music_vol += d; if (s->music_vol < 0) s->music_vol = 0; if (s->music_vol > 10) s->music_vol = 10; break;
     }
     #undef CYC
     audio_volumes(s->sound_vol / 10.0f, s->music_vol / 10.0f);
     audio_play(SND_CLICK, 0.5f, 1.1f);
 }
 
+#define SET_Y 74
+#define SET_ROW 22
+
 static void settings_draw(void)
 {
-    menu_box(SCREEN_W / 2 - 300, 22, 600, SCREEN_H - 44, "Settings");
-    gfx_text(SCREEN_W / 2 - 280, 66, 14, C_DIM, "Graphics: lower settings run smoother on the Vita.");
+    menu_box(SCREEN_W / 2 - 300, 14, 600, SCREEN_H - 28, "Settings");
+    gfx_text(SCREEN_W / 2 - 280, 56, 13, C_DIM, "The first nine are graphics: lower settings run smoother on the Vita.");
     for (int i = 0; i < NUM_SETTINGS; i++) {
         char name[48], val[48];
         setting_text(i, name, val, sizeof val);
-        float y = 86 + i * 26;
-        if (i == G.cursor2) gfx_rect(SCREEN_W / 2 - 290, y - 2, 580, 25, RGBA(80, 160, 230, 110));
-        gfx_text(SCREEN_W / 2 - 276, y + 3, 17, C_TEXT, name);
+        float y = SET_Y + i * SET_ROW;
+        if (i == G.cursor2) gfx_rect(SCREEN_W / 2 - 290, y - 1, 580, SET_ROW - 1, RGBA(80, 160, 230, 110));
+        gfx_text(SCREEN_W / 2 - 276, y + 2, 16, C_TEXT, name);
         if (val[0]) {
             char v2[64];
             snprintf(v2, sizeof v2, "<  %s  >", val);
-            gfx_text_r(SCREEN_W / 2 + 276, y + 3, 17, C_ACC, v2);
+            gfx_text_r(SCREEN_W / 2 + 276, y + 2, 16, C_ACC, v2);
         }
     }
-    gfx_text_c(SCREEN_W / 2, SCREEN_H - 50, 15, C_DIM, "up/down: choose   left/right: change   O: back");
+    gfx_text_c(SCREEN_W / 2, SCREEN_H - 40, 14, C_DIM, "up/down: choose   left/right: change   O: back");
 }
 
 static void settings_input(const Input *in)
@@ -770,7 +958,7 @@ static void settings_input(const Input *in)
     G.cursor2 = move_cursor(in, G.cursor2, NUM_SETTINGS);
     if (in->pressed & BTN_LEFT) setting_change(G.cursor2, -1);
     if ((in->pressed & BTN_RIGHT) || ((in->pressed & BTN_CROSS) && G.cursor2 < NUM_SETTINGS - 1)) setting_change(G.cursor2, 1);
-    if (in->tapped) for (int i = 0; i < NUM_SETTINGS; i++) if (in->ty >= 84 + i * 26 && in->ty < 110 + i * 26) {
+    if (in->tapped) for (int i = 0; i < NUM_SETTINGS; i++) if (in->ty >= SET_Y + i * SET_ROW && in->ty < SET_Y + (i + 1) * SET_ROW) {
         if (i == NUM_SETTINGS - 1) goto back;
         if (G.cursor2 == i) setting_change(i, in->tx < SCREEN_W / 2 ? -1 : 1);
         G.cursor2 = i;
@@ -787,30 +975,31 @@ back:
 
 static void help_draw(void)
 {
-    menu_box(30, 20, SCREEN_W - 60, SCREEN_H - 40, "Controls");
+    menu_box(30, 14, SCREEN_W - 60, SCREEN_H - 28, "Controls");
     static const char *lines[] = {
         "FLYING",
-        "Left stick: pull back to raise the nose, push to lower it (or D-pad up/down)",
-        "R / L: more / less power      X (hold): brakes on the ground",
-        "Square: flaps (extra lift for take-off and landing)      Circle: landing gear",
-        "D-pad left/right, or flick the right stick: turn around",
-        "Right stick up/down: zoom      START: menu",
-        "Triangle: autopilot. Then D-pad up/down sets height, left/right sets speed",
-        "SELECT: speed up time (only with the autopilot on, well above the ground)",
+        "Left stick: steer (pull back to climb). D-pad up/down also moves the nose",
+        "R / L: more / less power    X (hold): brakes    Square: flaps    Circle: landing gear",
+        "D-pad left/right: rudder (and steering on the ground)    Right stick: look around",
+        "Triangle: autopilot. Then D-pad sets height and heading, L / R set speed",
+        "SELECT or CAM: change camera    TIME: speed up time (autopilot on, high up)",
+        "COCKPIT  (touch the screen)",
+        "Tap switches, buttons and levers to use them. Hold a knob or throttle to keep turning it.",
+        "Light planes: the PARK handle is the parking brake. Release it before take-off.",
         "HOW TO FLY",
-        "Take-off: hold R for full power, flaps 1, gently pull back at take-off speed.",
-        "Landing: flaps 3, gear down, low power, nose slightly up, touch down softly,",
-        "then hold X to brake. Stop near the terminal end of the runway to park.",
+        "Take-off: release the park brake, full power, flaps 1, gently pull back at take-off speed.",
+        "Landing: flaps 3, gear down, low power, nose slightly up, then hold X to brake.",
         "WALKING  (tap WALK when stopped, or in an airliner on autopilot)",
-        "Left stick: walk   R: run   Circle: jump   X: use what's in front of you",
-        "",
+        "Left stick: walk   Right stick: look   R: run   Circle: jump   X: use what's ahead",
         "Take jobs at the terminal and deliver them to earn points for bigger planes.",
         };
     for (unsigned i = 0; i < sizeof lines / sizeof lines[0]; i++) {
         int head = !strchr(lines[i], ':') && lines[i][0] && lines[i][1] && lines[i][0] >= 'A' && lines[i][0] <= 'Z' && lines[i][1] >= 'A' && lines[i][1] <= 'Z';
-        gfx_text(52, 70 + i * 25, head ? 18 : 15, head ? C_ACC : C_TEXT, lines[i]);
+        float size = head ? 18 : 15, w = gfx_text_width(size, lines[i]), room = SCREEN_W - 48 - 50;
+        if (w > room) size *= room / w; /* shrink a long line so it fits */
+        gfx_text(48, 62 + i * 28, size, head ? C_ACC : C_TEXT, lines[i]);
     }
-    gfx_text_c(SCREEN_W / 2, SCREEN_H - 44, 15, C_DIM, "O: back");
+    gfx_text_c(SCREEN_W / 2, SCREEN_H - 40, 15, C_DIM, "O: back");
 }
 
 /* ---- crash ---- */
@@ -821,7 +1010,7 @@ static void crash_draw(void)
     gfx_text_c(SCREEN_W / 2, 210, 22, C_BAD, G.ac.crash_reason);
     char buf[128];
     Airport ap;
-    if (airport_in_cell(G.home_cell, &ap)) snprintf(buf, sizeof buf, "Recover at %s", ap.name);
+    if (airport_by_id(G.home_cell, &ap)) snprintf(buf, sizeof buf, "Recover at %s", ap.name);
     else snprintf(buf, sizeof buf, "Recover at the last airport");
     gfx_text_c(SCREEN_W / 2, 256, 18, C_TEXT, buf);
     snprintf(buf, sizeof buf, "Repairs will cost $%d%s", repair_cost(), G.job.active ? " and the job is lost" : "");
@@ -856,7 +1045,7 @@ void ui_draw_mode(void)
     default: break;
     }
     /* in menus the messages go at the very bottom so they don't cover anything */
-    if (G.mode != M_FLY && G.mode != M_WALK && G.mode != M_CABIN) draw_toasts(SCREEN_H - 34, -34);
+    if (G.mode != M_FLY && G.mode != M_WALK && G.mode != M_CABIN) draw_toasts(G.mode == M_MAP ? SCREEN_H - 104 : 4, G.mode == M_MAP ? -34 : 34);
 }
 
 void ui_input(const Input *in)

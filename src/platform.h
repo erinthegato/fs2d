@@ -45,6 +45,16 @@ void gfx_tri3(float x0, float y0, u32 c0, float x1, float y1, u32 c1, float x2, 
 void gfx_text(float x, float y, float size, u32 color, const char *s);
 float gfx_text_width(float size, const char *s);
 
+/* show the 3D picture: 480x272 pixels of 15-bit colour (see r3d.h), stretched over the whole screen.
+ * Call it first in the frame, before any other drawing. */
+void gfx_image(const uint16_t *pix, int w, int h);
+
+/* run fn(0) .. fn(count-1), spread over the CPU cores, and wait for all of them */
+void plat_parallel(int count, void (*fn)(int index, void *user), void *user);
+int plat_cores(void);
+/* 0 = skip drawing this frame (the automatic test runs faster that way); the Vita always draws */
+int plat_want_picture(void);
+
 /* files go here (ends with a slash) */
 const char *plat_data_dir(void);
 void plat_make_data_dir(void);
