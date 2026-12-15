@@ -1,0 +1,4 @@
+build/
+tests/fs2d_test
+shots/
+*.ppm
