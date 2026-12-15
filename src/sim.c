@@ -1,11 +1,15 @@
-/* sim.c - a simple but honest 2D flight model.
- * Lift and drag depend on speed, air density and the wing's angle to the air,
- * so planes stall when slow, climb with power and glide without it. */
+/* sim.c - a simple but honest 3D flight model.
+ * Lift and drag depend on speed, air density and the wing's angle to the air, so planes stall
+ * when slow, climb with power and glide without it. Turning is done by banking: the tilted lift
+ * pulls the plane round. To keep it friendly on a gamepad the plane holds its pitch and bank when
+ * the stick is let go, and the tail keeps the nose pointed into the wind. */
 #include <math.h>
 #include <string.h>
 #include <stdio.h>
 #include "sim.h"
 #include "world.h"
+#include "scene.h"
+#include "r3d.h"
 
 #define G_ACC 9.81f
 #define PI_F 3.14159265f
@@ -18,6 +22,12 @@ static float frand(void)
 }
 
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
+static float wrap_pi(float a)
+{
+    while (a > PI_F) a -= 2 * PI_F;
+    while (a < -PI_F) a += 2 * PI_F;
+    return a;
+}
 
 float ac_mass(const Aircraft *a)
 {
@@ -25,21 +35,48 @@ float ac_mass(const Aircraft *a)
     return s->mass_empty + a->fuel + a->payload;
 }
 
-void ac_init(Aircraft *a, int type, double x, int dir)
+static void update_angles(Aircraft *a)
+{
+    const float *R = a->rot, *U = a->rot + 3, *F = a->rot + 6;
+    a->heading = atan2f(F[0], F[2]);
+    if (a->heading < 0) a->heading += 2 * PI_F;
+    a->pitch = asinf(clampf(F[1], -1, 1));
+    a->bank = atan2f(-R[1], U[1]);
+}
+
+void ac_place(Aircraft *a, double x, double z, float hdg)
+{
+    const PlaneSpec *s = &PLANES[a->type];
+    a->x = x;
+    a->z = z;
+    a->y = scene_ground(x, z) + s->gear_h;
+    rot_from_hpb(a->rot, hdg, 0, 0);
+    memset(a->vel, 0, sizeof a->vel);
+    memset(a->rate, 0, sizeof a->rate);
+    a->on_ground = 1;
+    a->gear_down = 1;
+    a->gear = 1;
+    a->ap_on = 0;
+    a->crashed = 0;
+    a->crash_reason[0] = 0;
+    a->elev = a->ail = a->rud = 0;
+    update_angles(a);
+}
+
+void ac_init(Aircraft *a, int type, double x, double z, float hdg)
 {
     const PlaneSpec *s = &PLANES[type];
     memset(a, 0, sizeof *a);
     a->type = type;
-    a->x = x;
-    a->dir = dir;
-    a->y = world_surface(x) + s->gear_h;
-    a->on_ground = 1;
-    a->gear_down = 1;
-    a->gear = 1;
     a->fuel = s->fuel_max * 0.6f;
     a->engine_on = 1;
+    a->engine_rpm = 1;
+    a->lights = LT_NAV | LT_BEACON;
     a->ap_alt = s->cruise_alt;
     a->ap_spd = ac_default_ap_spd(type);
+    a->ap_hdg = hdg;
+    a->ap_mode = AP_HDG;
+    ac_place(a, x, z, hdg);
 }
 
 /* the autopilot holds the speed shown on the instruments (indicated airspeed).
@@ -56,17 +93,9 @@ float ac_default_ap_spd(int type)
     return roundf(ias / 2.572f) * 2.572f;
 }
 
-int ac_stopped(const Aircraft *a) { return a->on_ground && fabsf(a->u) < 0.5f && a->turn_t == 0; }
+float ac_speed(const Aircraft *a) { return sqrtf(a->vel[0] * a->vel[0] + a->vel[2] * a->vel[2]); }
 
-void ac_turn(Aircraft *a)
-{
-    if (a->turn_t > 0 || a->crashed) return;
-    if (a->on_ground) {
-        if (fabsf(a->u) > 3) return;
-        a->u = 0;
-    }
-    a->turn_t = 0.0001f;
-}
+int ac_stopped(const Aircraft *a) { return a->on_ground && ac_speed(a) < 0.5f; }
 
 void ac_ap_engage(Aircraft *a, int on)
 {
@@ -75,6 +104,7 @@ void ac_ap_engage(Aircraft *a, int on)
     if (on) {
         a->ap_thr_i = a->throttle;
         a->ap_vs_i = 0;
+        a->ap_hdg = a->heading;
     }
 }
 
@@ -96,11 +126,29 @@ float ac_burn_rate(const Aircraft *a)
 float ac_range_km(const Aircraft *a)
 {
     const PlaneSpec *s = &PLANES[a->type];
-    /* parked or slow: use the plane's usual cruise range */
-    if (a->on_ground || fabsf(a->gs) < s->vr) return s->range_km * a->fuel / s->fuel_max;
+    float gs = ac_speed(a);
+    if (a->on_ground || gs < s->vr) return s->range_km * a->fuel / s->fuel_max;
     float burn = ac_burn_rate(a);
     if (burn <= 0) return s->range_km * a->fuel / s->fuel_max;
-    return a->fuel / burn * fabsf(a->gs) / 1000.0f;
+    return a->fuel / burn * gs / 1000.0f;
+}
+
+void ac_eye(int type, float *eye)
+{
+    const PlaneSpec *s = &PLANES[type];
+    int jet = s->power == 0;
+    float w = s->fus_h * 0.95f;
+    eye[0] = -fminf(0.33f, w * 0.22f);
+    eye[1] = s->fus_h * (jet ? 0.14f : 0.2f);
+    eye[2] = s->length * (0.5f - s->nose_len * (jet ? 0.55f : 1.0f)) - (jet ? 1.2f : 0.75f);
+}
+
+void ac_to_world(const Aircraft *a, float lx, float ly, float lz, double *wx, double *wy, double *wz)
+{
+    const float *R = a->rot, *U = a->rot + 3, *F = a->rot + 6;
+    *wx = a->x + R[0] * lx + U[0] * ly + F[0] * lz;
+    *wy = a->y + R[1] * lx + U[1] * ly + F[1] * lz;
+    *wz = a->z + R[2] * lx + U[2] * ly + F[2] * lz;
 }
 
 static void crash(Aircraft *a, const char *why)
@@ -109,81 +157,127 @@ static void crash(Aircraft *a, const char *why)
     a->crashed = 1;
     a->ap_on = 0;
     snprintf(a->crash_reason, sizeof a->crash_reason, "%s", why);
-    a->u = 0;
-    a->vy = 0;
+    memset(a->vel, 0, sizeof a->vel);
+    memset(a->rate, 0, sizeof a->rate);
     a->throttle = 0;
     a->engine_on = 0;
 }
 
-static void autopilot(Aircraft *a, float dt, float *stick, float rho)
+/* turn the plane's directions by small angles: nose up, right wing down, nose right */
+static void rotate_body(float *rot, float dpitch, float droll, float dyaw)
+{
+    float *R = rot, *U = rot + 3, *F = rot + 6;
+    float r[3], u[3], f[3];
+    for (int i = 0; i < 3; i++) {
+        f[i] = F[i] + dpitch * U[i] + dyaw * R[i];
+        u[i] = U[i] - dpitch * F[i] + droll * R[i];
+        r[i] = R[i] - droll * U[i] - dyaw * F[i];
+    }
+    (void)r;
+    v3_norm(f);
+    /* right = up x forward, then up = forward x right keeps them square */
+    v3_cross(R, u, f);
+    v3_norm(R);
+    v3_cross(U, f, R);
+    v3_norm(U);
+    F[0] = f[0]; F[1] = f[1]; F[2] = f[2];
+}
+
+static float wing_span(const PlaneSpec *s) { return s->wing_area / s->chord; }
+
+static void autopilot(Aircraft *a, float dt, Controls *c, float rho, float V)
 {
     const PlaneSpec *s = &PLANES[a->type];
     if (a->on_ground) { a->ap_on = 0; return; }
+    /* which way to fly */
+    float want_hdg = a->ap_hdg;
+    if (a->ap_mode == AP_NAV && a->ap_nav_valid) {
+        want_hdg = world_bearing(a->x, a->z, a->ap_nav_x, a->ap_nav_z);
+        a->ap_hdg = want_hdg;
+    }
+    float err = wrap_pi(want_hdg - a->heading);
+    float bank_t = clampf(err * 1.6f, -0.44f, 0.44f);
+    c->roll = clampf((bank_t - a->bank) * 2.2f - a->rate[1] * 0.6f, -1, 1);
+    c->yaw = 0;
+    /* how high */
     float vs_t = clampf((a->ap_alt - (float)a->y) * 0.04f, -s->climb_rate * 1.3f, s->climb_rate);
-    /* never trade away too much speed for height: climb slower when the plane is slow */
     float deficit = a->ap_spd - a->ias;
     if (vs_t > 0 && deficit > 4) vs_t *= clampf(1.0f - (deficit - 4) / 20.0f, 0, 1);
-    if (a->u < a->vs_stall * 1.3f && vs_t > -1) vs_t = -1;
-    /* and don't dive so fast that the plane runs away */
+    if (V < a->vs_stall * 1.3f && vs_t > -1) vs_t = -1;
     if (vs_t < 0 && deficit < -8) vs_t *= clampf(1.0f + (deficit + 8) / 25.0f, 0.15f, 1);
-    float vh = a->u > 10 ? a->u : 10;
-    float gamma_t = atan2f(vs_t, vh);
-    float V2 = a->u * a->u + a->vy * a->vy;
-    float q = 0.5f * rho * V2;
+    float vh = V > 10 ? V : 10;
+    float gamma_t = asinf(clampf(vs_t / vh, -0.5f, 0.5f));
+    float q = 0.5f * rho * V * V;
     float flapfac = a->flaps / 3.0f;
-    float cl_need = ac_mass(a) * G_ACC * cosf(gamma_t) / (q * s->wing_area + 1.0f);
+    float cb = cosf(a->bank);
+    if (cb < 0.5f) cb = 0.5f;
+    float cl_need = ac_mass(a) * G_ACC * cosf(gamma_t) / cb / (q * s->wing_area + 1.0f);
     float alpha_need = (cl_need - s->cl0 - s->flap_cl * flapfac) / s->cla;
-    float amax = s->alpha_stall - 0.05f;
-    if (alpha_need > amax) alpha_need = amax;
-    if (alpha_need < -0.1f) alpha_need = -0.1f;
-    a->ap_vs_i = clampf(a->ap_vs_i + (vs_t - a->vy) * dt * 0.004f, -0.08f, 0.08f);
-    float pitch_t = gamma_t + alpha_need + a->ap_vs_i + (vs_t - a->vy) * 0.01f;
-    float want_rate = (pitch_t - a->pitch) * 2.5f;
-    *stick = clampf(want_rate / s->pitch_rate, -1, 1);
-    float err = a->ap_spd - a->ias;
-    a->ap_thr_i = clampf(a->ap_thr_i + err * dt * 0.03f, 0, 1);
-    a->throttle = clampf(a->ap_thr_i + err * 0.1f, 0, 1);
+    alpha_need = clampf(alpha_need, -0.1f, s->alpha_stall - 0.05f);
+    a->ap_vs_i = clampf(a->ap_vs_i + (vs_t - a->vs) * dt * 0.004f, -0.08f, 0.08f);
+    float pitch_t = gamma_t + alpha_need + a->ap_vs_i + (vs_t - a->vs) * 0.01f;
+    float qref = 0.5f * 1.225f * s->vr * s->vr;
+    float auth = clampf(q / qref, 0.1f, 1.0f);
+    float want_rate = (pitch_t - a->pitch) * 2.0f;
+    c->pitch = clampf(want_rate / (s->pitch_rate * auth), -1, 1);
+    /* how fast */
+    float serr = a->ap_spd - a->ias;
+    a->ap_thr_i = clampf(a->ap_thr_i + serr * dt * 0.03f, 0, 1);
+    a->throttle = clampf(a->ap_thr_i + serr * 0.1f, 0, 1);
 }
 
-void ac_step(Aircraft *a, float dt, float stick, const Env *env)
+/* ground under a point; sea counts as 0 */
+static double gnd(double x, double z) { return scene_ground(x, z); }
+
+void ac_step(Aircraft *a, float dt, const Controls *cin, const Env *env)
 {
     const PlaneSpec *s = &PLANES[a->type];
+    Controls c = *cin;
     a->touchdown = 0;
     if (a->crashed) return;
+    float *R = a->rot, *U = a->rot + 3, *F = a->rot + 6;
 
     float rho = air_density(a->y);
-    double ground = world_surface(a->x);
+    double ground = gnd(a->x, a->z);
     double agl = a->y - s->gear_h - ground;
     a->agl = (float)agl;
 
-    if (a->ap_on) autopilot(a, dt, &stick, rho);
+    /* the air the plane flies through */
+    float wx = 0, wz = 0;
+    env_wind(env, a->x, a->z, a->y, agl, &wx, &wz);
+    if (agl < 30) { float k = agl < 0 ? 0 : (float)agl / 30.0f; wx *= 0.4f + 0.6f * k; wz *= 0.4f + 0.6f * k; }
+    a->wind_x = wx;
+    a->wind_z = wz;
+    if (!a->on_ground) {
+        float turb = env_turbulence(env, a->x, a->z, agl);
+        if (frand() < dt * 2.0f)
+            for (int i = 0; i < 3; i++) a->gust[i] += (frand() - 0.5f) * turb * (i == 1 ? 0.8f : 1.0f);
+        for (int i = 0; i < 3; i++) a->gust[i] *= 1.0f - dt * 0.8f;
+    } else {
+        memset(a->gust, 0, sizeof a->gust);
+    }
+    float va[3] = {a->vel[0] - wx - a->gust[0], a->vel[1] - a->gust[1], a->vel[2] - wz - a->gust[2]};
+    float V = sqrtf(va[0] * va[0] + va[1] * va[1] + va[2] * va[2]);
+    float u = v3_dot(va, F), v = v3_dot(va, R), w = v3_dot(va, U);
+    float alpha = (u > 1 || V > 1) ? atan2f(-w, fabsf(u) > 0.1f ? u : 0.1f) : 0;
+    float beta = (V > 1) ? atan2f(v, fabsf(u) > 0.1f ? fabsf(u) : 0.1f) : 0;
+    if (a->on_ground) beta = 0;
 
-    /* gear animation */
+    if (a->ap_on) autopilot(a, dt, &c, rho, V);
+
+    /* gear */
     float gt = a->gear_down ? 1.0f : 0.0f;
     if (!s->retract) gt = 1, a->gear_down = 1;
     if (a->gear < gt) a->gear = fminf(gt, a->gear + dt * 0.25f);
     if (a->gear > gt) a->gear = fmaxf(gt, a->gear - dt * 0.25f);
 
-    /* wind and gusts (only once off the ground) */
-    float wind = a->on_ground ? 0 : env_wind(env, a->x, a->y, agl);
-    a->wind = wind;
-    if (!a->on_ground) {
-        float turb = env_turbulence(env, a->x, agl);
-        if (frand() < dt * 2.0f) {
-            a->gust_u += (frand() - 0.5f) * turb;
-            a->gust_v += (frand() - 0.5f) * turb * 0.8f;
-        }
-        a->gust_u *= 1.0f - dt * 0.8f;
-        a->gust_v *= 1.0f - dt * 0.8f;
-    } else {
-        a->gust_u = a->gust_v = 0;
-    }
+    /* control surfaces follow the stick (they show in the model and the cockpit) */
+    float k_cs = fminf(1, dt * 8);
+    a->elev += (c.pitch - a->elev) * k_cs;
+    a->ail += (c.roll - a->ail) * k_cs;
+    a->rud += (c.yaw - a->rud) * k_cs;
 
-    /* air flowing past the wing, in the plane's facing direction */
-    float fx = a->u + a->gust_u, fy = a->vy - a->gust_v;
-    float V = sqrtf(fx * fx + fy * fy);
-    float gamma = V > 1.0f ? atan2f(fy, fx) : 0;
-    float alpha = a->pitch - gamma;
+    /* lift and drag */
     float flapfac = a->flaps / 3.0f;
     float astall = s->alpha_stall - 0.02f * flapfac;
     float clmax = s->cl0 + s->cla * astall + s->flap_cl * flapfac;
@@ -195,24 +289,27 @@ void ac_step(Aircraft *a, float dt, float stick, const Env *env)
     } else if (cl < -clmax * 0.7f) {
         cl = -clmax * 0.7f;
     }
-    float bank = a->turn_t > 0 && !a->on_ground ? sinf(a->turn_t * PI_F) : 0;
-    float cd = s->cd0 + s->k_ind * cl * cl + s->flap_cd * flapfac + 0.6f * sinf(alpha) * sinf(alpha);
+    float cd = s->cd0 + s->k_ind * cl * cl + s->flap_cd * flapfac + 0.6f * sinf(alpha) * sinf(alpha) + 0.3f * sinf(beta) * sinf(beta);
     if (s->retract && a->gear > 0.5f) cd += 0.012f;
     if (a->stall) cd += 0.08f;
     float q = 0.5f * rho * V * V;
-    float lift = cl * q * s->wing_area * (1.0f - 0.25f * bank);
+    float lift = cl * q * s->wing_area;
     float drag = cd * q * s->wing_area;
+    float side = -1.2f * beta * q * s->wing_area * 0.25f;
 
     /* engine */
     float thrust = 0;
+    float rpm_t = a->engine_on && a->fuel > 0 ? 0.25f + 0.75f * a->throttle : 0;
+    a->engine_rpm += (rpm_t - a->engine_rpm) * fminf(1, dt * (s->power > 0 ? 1.5f : 0.6f));
     if (a->engine_on && a->fuel > 0) {
         float dens = rho / 1.225f;
+        float pw = clampf((a->engine_rpm - 0.25f) / 0.75f, 0, 1);
         if (s->power > 0) {
             float t = s->power * 0.8f / (V > 1 ? V : 1);
-            thrust = a->throttle * (t < s->thrust ? t : s->thrust) * powf(dens, 0.7f);
+            thrust = pw * (t < s->thrust ? t : s->thrust) * powf(dens, 0.7f);
         } else {
             float vf = V / 300.0f;
-            thrust = (0.03f + 0.97f * a->throttle) * s->thrust * powf(dens, 0.75f) * (1.0f - 0.3f * (vf > 1 ? 1 : vf));
+            thrust = (0.03f + 0.97f * pw) * s->thrust * powf(dens, 0.75f) * (1.0f - 0.3f * (vf > 1 ? 1 : vf));
         }
         a->fuel -= ac_burn_rate(a) * dt;
         if (a->fuel <= 0) {
@@ -222,117 +319,161 @@ void ac_step(Aircraft *a, float dt, float stick, const Env *env)
             a->ap_on = 0;
         }
     }
-    a->prop_spin += (a->engine_on ? 5 + a->throttle * 40 : 0) * dt;
+    a->prop_spin += (5 + 45 * a->engine_rpm) * (a->engine_rpm > 0.02f) * dt;
 
     float m = ac_mass(a);
-    float cp = cosf(a->pitch), sp = sinf(a->pitch);
-    float Ff = thrust * cp, Fy = thrust * sp - m * G_ACC;
+    float Fw[3] = {0, -m * G_ACC, 0};
+    for (int i = 0; i < 3; i++) Fw[i] += F[i] * thrust + R[i] * side;
     if (V > 0.5f) {
-        Ff += -drag * fx / V - lift * fy / V;
-        Fy += -drag * fy / V + lift * fx / V;
+        float ld[3];
+        v3_cross(ld, va, R);      /* up from the airflow, square to it */
+        v3_norm(ld);
+        for (int i = 0; i < 3; i++) Fw[i] += -drag * va[i] / V + lift * ld[i];
     }
     a->g_load = lift / (m * G_ACC);
     a->aoa = alpha;
+    a->slip = beta;
     a->vs_stall = sqrtf(2 * m * G_ACC / (rho * s->wing_area * clmax));
-
-    /* pitch control */
-    float vr = s->vr;
-    float auth = clampf(q / (0.5f * 1.225f * vr * vr), 0.12f, 1.0f);
-    float slope = (float)((world_surface(a->x + a->dir * 4.0) - world_surface(a->x - a->dir * 4.0)) / 8.0);
-    float ground_ang = atanf(slope);
-    if (a->on_ground) {
-        float cmd = (V > 0.65f * vr) ? stick * s->pitch_rate * auth : 0;
-        a->pitch_rate = cmd;
-        a->pitch += cmd * dt;
-        if (stick < 0.05f && V < 0.8f * vr) a->pitch += (ground_ang - a->pitch) * fminf(1, dt * 2);
-        a->pitch = clampf(a->pitch, ground_ang, ground_ang + 0.26f);
-    } else {
-        float cmd = stick * s->pitch_rate * auth;
-        if (a->stall) cmd -= (alpha - astall) * 2.5f + 0.12f;
-        a->pitch_rate += (cmd - a->pitch_rate) * fminf(1, dt * 5);
-        a->pitch = clampf(a->pitch + a->pitch_rate * dt, -1.3f, 1.3f);
-    }
-
-    /* ground contact forces */
-    if (a->on_ground) {
-        float N = -Fy > 0 ? -Fy : 0;
-        Fy += N;
-        Airport ap;
-        int on_runway = airport_at(a->x, &ap);
-        float mu = on_runway ? 0.02f : 0.06f;
-        if (a->brakes) mu = 0.5f;
-        float fric = mu * N;
-        float du = Ff / m * dt;
-        float u_new = a->u + du;
-        float fd = fric / m * dt;
-        if (u_new > fd) u_new -= fd;
-        else if (u_new < -fd) u_new += fd;
-        else u_new = 0;
-        a->u = u_new;
-        if (a->u < 0 && a->throttle < 0.05f) a->u = fmaxf(a->u, 0);   /* no rolling backwards on its own */
-        a->vy += Fy / m * dt;
-    } else {
-        a->u += Ff / m * dt;
-        a->vy += Fy / m * dt;
-    }
-
-    /* turning round */
-    float hfac = 1;
-    if (a->turn_t > 0) {
-        float tt = a->on_ground ? 3.0f : 4.0f + s->length * 0.06f;
-        a->turn_t += dt / tt;
-        if (a->turn_t >= 1) {
-            a->turn_t = 0;
-            a->dir = -a->dir;
-        } else {
-            hfac = cosf(a->turn_t * PI_F);
-        }
-    }
-
-    double vx = a->on_ground ? a->u * a->dir : a->u * a->dir * hfac + wind;
-    a->gs = (float)vx;
     a->ias = V * sqrtf(rho / 1.225f);
-    a->x += vx * dt;
-    a->y += a->vy * dt;
+    a->mach = V / (340.0f - (float)fmin(a->y, 11000) * 0.004f);
 
-    /* hitting the ground, landing, taking off */
-    ground = world_surface(a->x);
-    int water = world_is_water(a->x);
-    float gh = a->gear > 0.5f ? s->gear_h : s->fus_h * 0.5f;
-    double bottom = a->y - gh;
+    float qref = 0.5f * 1.225f * s->vr * s->vr;
+    float auth = clampf(q / qref, 0.08f, 1.0f);
+
+    if (a->on_ground) {
+        /* rolling on the wheels: heading, pitch and speed along the ground */
+        float hdg = a->heading, pitch = a->pitch;
+        float fx = sinf(hdg), fz = cosf(hdg);
+        double ga = gnd(a->x + fx * 4, a->z + fz * 4), gb = gnd(a->x - fx * 4, a->z - fz * 4);
+        float ground_ang = atanf((float)((ga - gb) / 8.0));
+        float spd = a->vel[0] * fx + a->vel[2] * fz;
+        float along = Fw[0] * fx + Fw[2] * fz - m * G_ACC * sinf(ground_ang);
+        float N = m * G_ACC - (Fw[1] + m * G_ACC);   /* weight not carried by the wings */
+        if (N < 0) N = 0;
+        Airport ap;
+        int on_paved = airport_at(a->x, a->z, &ap) && ap.size != AP_STRIP;
+        float mu = on_paved ? 0.018f : 0.05f;
+        if (c.brakes || a->park_brake) mu = a->park_brake && fabsf(spd) < 1 ? 2.0f : 0.45f;
+        float spd_new = spd + along / m * dt;
+        float fd = mu * N / m * dt;
+        if (spd_new > fd) spd_new -= fd;
+        else if (spd_new < -fd) spd_new += fd;
+        else spd_new = 0;
+        if (spd_new < 0 && a->throttle < 0.05f && spd >= 0) spd_new = 0;  /* no rolling back on its own */
+        /* steering: the nose wheel when slow, the rudder when fast */
+        float steer = clampf(c.yaw + c.roll * 0.7f, -1, 1);
+        float rmin = 7 + s->length * 0.35f;
+        float hrate = steer * fminf(fabsf(spd) / rmin, 0.5f) * (spd < 0 ? -1 : 1);
+        hdg += hrate * dt;
+        a->rate[2] = hrate;
+        /* lifting the nose for take-off */
+        float vr = s->vr;
+        float pmax = fminf(0.26f, asinf(clampf(s->gear_h / (s->length * 0.5f), 0, 1)) * 0.85f);
+        float prate = (V > 0.65f * vr) ? c.pitch * s->pitch_rate * auth : 0;
+        pitch += prate * dt;
+        if (c.pitch < 0.05f && V < 0.8f * vr) pitch += (ground_ang - pitch) * fminf(1, dt * 2);
+        pitch = clampf(pitch, ground_ang, ground_ang + pmax);
+        a->rate[0] = prate;
+        a->rate[1] = 0;
+        float bank = a->bank * (1 - fminf(1, dt * 4));
+        rot_from_hpb(a->rot, hdg, pitch, bank);
+        a->vel[0] = fx * spd_new;
+        a->vel[2] = fz * spd_new;
+        a->vel[1] = 0;
+        a->x += a->vel[0] * dt;
+        a->z += a->vel[2] * dt;
+        double g2 = gnd(a->x, a->z);
+        a->y = g2 + s->gear_h;
+        /* enough lift to fly? */
+        if (Fw[1] > 0 && V > vr * 0.9f) {
+            a->on_ground = 0;
+            a->vel[1] = Fw[1] / m * dt + 0.3f;
+            a->y += 0.05;
+        }
+        update_angles(a);
+        a->vs = a->vel[1];
+        a->gs = ac_speed(a);
+        Airport ap2;
+        int water = world_is_water(a->x, a->z) && !airport_at(a->x, a->z, &ap2);
+        if (water && g2 <= 0.5) crash(a, "Rolled into the water");
+        else {
+            double gc = gnd(a->x + fx * 6, a->z + fz * 6);
+            float slope = fabsf((float)((gc - g2) / 6.0));
+            if (!airport_at(a->x, a->z, &ap2) && slope > 0.3f && fabsf(spd_new) > 5) crash(a, "Ran into rough ground");
+        }
+        return;
+    }
+
+    /* ---- flying ---- */
+    float cb = cosf(a->bank), sb = sinf(a->bank);
+    float gs_h = sqrtf(a->vel[0] * a->vel[0] + a->vel[2] * a->vel[2]);
+    float turn = G_ACC * tanf(clampf(a->bank, -1.3f, 1.3f)) / (gs_h > 15 ? gs_h : 15);   /* coordinated turn */
+    float p_t = c.pitch * s->pitch_rate * auth + turn * sb * auth;
+    if (a->stall) p_t -= (alpha - astall) * 2.5f + 0.12f;
+    float roll_rate = 0.4f + 2.2f * s->pitch_rate;
+    float r_t = c.roll * roll_rate * auth;
+    if (fabsf(c.roll) < 0.05f && fabsf(a->bank) < 0.12f) r_t -= a->bank * 0.4f;   /* settles level */
+    if (a->stall && frand() < dt) a->rate[1] += (frand() - 0.5f) * 0.8f;       /* a wing drops */
+    float y_t = c.yaw * 0.35f * s->pitch_rate * auth + turn * cb + beta * 2.5f * auth;
+    float kr = fminf(1, dt * 5);
+    a->rate[0] += (p_t - a->rate[0]) * kr;
+    a->rate[1] += (r_t - a->rate[1]) * kr;
+    a->rate[2] += (y_t - a->rate[2]) * kr;
+    rotate_body(a->rot, a->rate[0] * dt, a->rate[1] * dt, a->rate[2] * dt);
+
+    for (int i = 0; i < 3; i++) a->vel[i] += Fw[i] / m * dt;
+    a->x += a->vel[0] * dt;
+    a->y += a->vel[1] * dt;
+    a->z += a->vel[2] * dt;
+    update_angles(a);
+    a->vs = a->vel[1];
+    a->gs = ac_speed(a);
+
+    /* hitting things */
+    ground = gnd(a->x, a->z);
     Airport ap;
-    int at_airport = airport_at(a->x, &ap);
-    float slope_now = fabsf((float)((world_surface(a->x + 6) - world_surface(a->x - 6)) / 12.0));
-    if (!a->on_ground) {
-        /* nose into a hillside */
-        float nx = (float)(a->x + a->dir * s->length * 0.5f * cp);
-        double ny = a->y + sp * s->length * 0.5f - s->fus_h * 0.5f;
-        if (ny < world_surface(nx) - 0.5 && !(at_airport && slope_now < 0.01f)) {
-            crash(a, world_is_water(nx) ? "Flew into the sea" : "Flew into the terrain");
+    int at_airport = airport_at(a->x, a->z, &ap);
+    int water = world_is_water(a->x, a->z) && !at_airport;
+    float span = wing_span(s) * 0.5f;
+    float wy = s->high_wing ? s->fus_h * 0.5f : -s->fus_h * 0.35f;
+    float pts[3][3] = {{0, -s->fus_h * 0.3f, s->length * 0.5f}, {span, wy, 0}, {-span, wy, 0}};
+    for (int k = 0; k < 3; k++) {
+        double px, py, pz;
+        ac_to_world(a, pts[k][0], pts[k][1], pts[k][2], &px, &py, &pz);
+        double gk = gnd(px, pz);
+        if (py < gk - 0.3) {
+            int wet = world_is_water(px, pz) && !airport_at(px, pz, &ap);
+            if (k == 0) crash(a, wet ? "Flew into the sea" : "Flew into the terrain");
+            else crash(a, wet ? "A wingtip hit the water" : "A wingtip hit the ground");
             return;
         }
     }
-    if (bottom <= ground) {
-        if (!a->on_ground) {
-            float vs = a->vy;
-            if (water) { crash(a, "Ditched in the water"); a->y = ground; return; }
-            if (vs < -s->crash_vs) { crash(a, "Landed far too hard"); a->y = ground + gh; return; }
-            if (s->retract && a->gear < 0.5f && a->u > 8) { crash(a, "Belly landing - the gear was up"); a->y = ground + gh; return; }
-            if (a->pitch - ground_ang < -0.1f) { crash(a, "The nose hit the ground first"); a->y = ground + gh; return; }
-            if (slope_now > 0.14f) { crash(a, "Hit the side of a hill"); a->y = ground + gh; return; }
-            if (!at_airport && s->runway_need > 900 && a->u > 15) { crash(a, "Big planes need a runway"); a->y = ground + gh; return; }
-            if (a->u > s->vr * 1.8f) { crash(a, "Touched down far too fast"); a->y = ground + gh; return; }
-            a->on_ground = 1;
-            a->touchdown = 1;
-            a->touchdown_vs = vs;
-            a->ap_on = 0;
-        }
+    float gh = a->gear > 0.5f ? s->gear_h : s->fus_h * 0.5f;
+    if (a->y - gh <= ground) {
+        float vs = a->vel[1];
+        float fx = sinf(a->heading), fz = cosf(a->heading);
+        double ga = gnd(a->x + fx * 6, a->z + fz * 6), gb = gnd(a->x - fx * 6, a->z - fz * 6);
+        float ground_ang = atanf((float)((ga - gb) / 12.0));
+        double gr = gnd(a->x + fz * 6, a->z - fx * 6), gl = gnd(a->x - fz * 6, a->z + fx * 6);
+        float slope = sqrtf(ground_ang * ground_ang + (float)((gr - gl) / 12.0) * (float)((gr - gl) / 12.0));
+        float spd = a->vel[0] * fx + a->vel[2] * fz;
         a->y = ground + gh;
-        if (a->vy < 0) a->vy = 0;
-        if (water) { crash(a, "Rolled into the water"); return; }
-        if (!at_airport && slope_now > 0.3f && fabsf(a->u) > 5) { crash(a, "Ran into rough ground"); return; }
-    } else if (a->on_ground && bottom > ground + 0.05) {
-        a->on_ground = 0;
+        if (water) { crash(a, "Ditched in the water"); return; }
+        if (vs < -s->crash_vs) { crash(a, "Landed far too hard"); return; }
+        if (s->retract && a->gear < 0.5f && spd > 8) { crash(a, "Belly landing - the gear was up"); return; }
+        if (a->pitch - ground_ang < -0.1f) { crash(a, "The nose hit the ground first"); return; }
+        if (fabsf(a->bank) > 0.3f) { crash(a, "A wingtip hit the ground"); return; }
+        if (slope > 0.14f && !at_airport) { crash(a, "Hit the side of a hill"); return; }
+        if (!at_airport && s->runway_need > 900 && spd > 15) { crash(a, "Big planes need a runway"); return; }
+        if (spd > s->vr * 1.8f) { crash(a, "Touched down far too fast"); return; }
+        a->on_ground = 1;
+        a->touchdown = 1;
+        a->touchdown_vs = vs;
+        a->ap_on = 0;
+        /* the wheels roll along the nose's direction; sideways drift is scrubbed off */
+        a->vel[0] = fx * spd;
+        a->vel[2] = fz * spd;
+        a->vel[1] = 0;
+        memset(a->rate, 0, sizeof a->rate);
     }
-    if (a->on_ground && a->vy < 0) a->vy = 0;
 }

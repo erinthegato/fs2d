@@ -24,6 +24,7 @@ enum {
     T_SEAT,
     T_CARPET,
     T_CABIN_WALL,
+    T_CABIN_WIN,   /* cabin wall with a see-through window in the middle */
     T_HOUSES,      /* town blocks seen from above */
     T_FIELDS,      /* farm fields seen from above */
     T_COUNT

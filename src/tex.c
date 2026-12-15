@@ -249,6 +249,18 @@ static void make_cabin_wall(R3DTex *t)
         }
 }
 
+static void make_cabin_win(R3DTex *t)   /* 16 x 16: wall panel with one window hole */
+{
+    make_cabin_wall(t);
+    for (int y = 0; y < t->h; y++)
+        for (int x = 0; x < t->w; x++) {
+            float dx = (x - 7.5f) / 3.6f, dy = (y - 6.5f) / 4.6f;
+            float r = dx * dx * dx * dx + dy * dy * dy * dy;
+            if (r < 1) t->pix[y * t->w + x] = 0;
+            else if (r < 1.9f) put(t, x, y, rgb(150, 150, 155));
+        }
+}
+
 static void make_houses(R3DTex *t)   /* towns seen from high up: roofs, streets, gardens */
 {
     for (int y = 0; y < t->h; y++)
@@ -294,7 +306,7 @@ void tex_init(void)
         {T_ROOF, 5, 5, make_roof}, {T_BRICK, 5, 5, make_brick}, {T_TREE_PINE, 5, 6, make_pine},
         {T_TREE_ROUND, 5, 5, make_round}, {T_CLOUD, 6, 5, make_cloud}, {T_WINDOWS, 5, 3, make_windows},
         {T_PANEL, 5, 5, make_panel}, {T_SEAT, 4, 4, make_seat}, {T_CARPET, 4, 4, make_carpet},
-        {T_CABIN_WALL, 4, 4, make_cabin_wall}, {T_HOUSES, 6, 6, make_houses}, {T_FIELDS, 6, 6, make_fields},
+        {T_CABIN_WALL, 4, 4, make_cabin_wall}, {T_CABIN_WIN, 4, 4, make_cabin_win}, {T_HOUSES, 6, 6, make_houses}, {T_FIELDS, 6, 6, make_fields},
     };
     for (unsigned i = 0; i < sizeof L / sizeof L[0]; i++) {
         if (TEX[L[i].id]) continue;
